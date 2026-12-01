@@ -1,0 +1,16 @@
+// gsCombatStats —— 组件 1：战斗伤害统计
+//
+// 阶段 0：只装 Lua 脚本。脚本在 UI 载入后自己完成两件事：
+//   1) 包装 EEex 的 EEex_Sprite_Hook_OnDamageEffect*（先调原函数，再记日志）；
+//   2) 调 EEex_Sprite_Hook_OnLoadConcentrationCheckMode 打开钩子闸门
+//      （与把 CONCENTR.2DA 的 CHECK_MODE 写成 EEex-LuaFunction=... 是同一条路，
+//        只是不动 2DA、也不直接写 EEex 私有变量）。
+//
+// 注意：闸门就是「按伤害打断施法」的同一个开关。脚本里的判定函数与原版
+// CHECK_MODE=0 等价（damageTaken > 0），但装上之后打断逻辑由 Lua 接管。
+// 如果以后有别的 mod 把 CONCENTR.2DA 设成它自己的 LuaFunction，
+// EEex 会在读表时覆盖函数名（闸门仍开着）：统计不受影响，打断改由对方判定。
+
+COPY ~gsCombatStats/lua/M_GSCS.lua~ ~override~
+
+PRINT ~[gsCombatStats] 组件1：已放入 override/M_GSCS.lua（阶段 0，只记日志不改数值）~

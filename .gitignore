@@ -1,0 +1,10 @@
+/*.7z
+/*.rar
+/*.zip
+/*.tar.gz
+/*.exe
+backup/
+
+Thumbs.db
+ehthumbs.db
+Desktop.ini

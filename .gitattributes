@@ -1,0 +1,30 @@
+# 换行符统一策略：index 里存 LF，工作区检出为 CRLF
+* text=auto eol=crlf
+
+# 二进制资源：不做换行转换
+*.bam binary
+*.bmp binary
+*.png binary
+*.spl binary
+*.itm binary
+*.cre binary
+*.dlg binary
+*.tlk binary
+*.eff binary
+*.vvc binary
+*.wav binary
+*.ogg binary
+*.exe binary
+*.zip binary
+*.7z binary
+*.rar binary
+
+# WeiDU 文本：显式声明，避免被误判
+*.tp2 text eol=crlf
+*.tph text eol=crlf
+*.tpa text eol=crlf
+*.tra text eol=crlf
+*.2da text eol=crlf
+*.ids text eol=crlf
+*.ini text eol=crlf
+*.md  text eol=crlf
