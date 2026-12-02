@@ -50,6 +50,8 @@ assert(gateArg == "EEex-LuaFunction=gsCombatStats_CheckConcentration",
 	"闸门参数不对：" .. tostring(gateArg))
 assert(origCalls.start == 0 and origCalls.done == 0, "安装阶段不应调用原钩子")
 
+gs.DEBUG_DAMAGE = true   -- 阶段 1 起默认关闭，这里打开以验证日志字段
+
 ------------------------------------------------------------
 -- 假对象
 ------------------------------------------------------------
@@ -100,7 +102,11 @@ resolve(makeEffect({ flags = 3, amt = 15, srcType = 1, res = "SPPR999" }), src3,
 local src4, dst4 = makeSprite(2, 100), makeSprite(4, 64)
 resolve(makeEffect({ flags = (8 + 16) * 65536, amt = 9 }), src4, dst4, 55)
 
--- 5) 治疗/负伤害：HP 反向增加
+-- 4b) 纯粹伤害：16 位类型字段全 1（m_dWFlags = 0xFFFF0000）
+local src4b, dst4b = makeSprite(2, 100), makeSprite(4, 64)
+resolve(makeEffect({ flags = 0xFFFF * 65536, amt = 41 }), src4b, dst4b, 23)
+
+-- 5) 负伤害（抗性 >100%）：HP 反向增加
 local src5, dst5 = makeSprite(1, 100), makeSprite(0, 50)
 resolve(makeEffect({ flags = 0, amt = -10 }), src5, dst5, 60)
 
@@ -124,11 +130,11 @@ EEex_Sprite_Hook_OnDamageEffectStartingCalculations(nil, src6, dst6)
 ------------------------------------------------------------
 -- 断言
 ------------------------------------------------------------
-expect("原入口被调用 8 次", origCalls.start == 8, tostring(origCalls.start))
-expect("原出口被调用 8 次", origCalls.done == 8, tostring(origCalls.done))
-expect("事件计数 7", gs.counters.events == 7, tostring(gs.counters.events))
+expect("原入口被调用 9 次", origCalls.start == 9, tostring(origCalls.start))
+expect("原出口被调用 9 次", origCalls.done == 9, tostring(origCalls.done))
+expect("事件计数 8", gs.counters.events == 8, tostring(gs.counters.events))
 expect("孤儿计数 1", gs.counters.orphan == 1, tostring(gs.counters.orphan))
-expect("治疗计数 1", gs.counters.heal == 1, tostring(gs.counters.heal))
+expect("负伤计数 1", gs.counters.negative == 1, tostring(gs.counters.negative))
 expect("嵌套计数 1", gs.counters.nested == 1, tostring(gs.counters.nested))
 expect("错误计数 1", gs.counters.errors == 1, tostring(gs.counters.errors))
 
@@ -143,7 +149,8 @@ expect("普通武器行", has("dtype=0(crushing) srcType=0 srcRes=[] fromEff=0 a
 expect("火球行", has("mode=0 dtype=8(fire) srcType=1 srcRes=[SPPR304] fromEff=1 amtIn=0 dice=8x6 rawIn=48 amtOut=25 hp=64->37 taken=27"))
 expect("模式 3 行", has("mode=3 dtype=0(crushing) srcType=1 srcRes=[SPPR999] fromEff=1 amtIn=15"))
 expect("多类型行", has("dtype=24(fire+piercing)"))
-expect("治疗行", has("taken=-10"))
+expect("纯粹伤害行", has("dtype=65535(pure)"))
+expect("负伤行", has("taken=-10"))
 expect("嵌套 A 行", has("taken=12 src=3 dst=5 depth=1"))
 expect("嵌套 B 行", has("taken=7 src=3 dst=5 depth=2"))
 expect("孤儿日志", has("ORPHAN"))

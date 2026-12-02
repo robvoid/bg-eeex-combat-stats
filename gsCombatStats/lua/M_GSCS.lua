@@ -1,52 +1,218 @@
 -- gsCombatStats —— 战斗伤害统计 / 超模伤害削弱
--- 阶段 0：只观察。接上 EEex 的两个伤害钩子，把每次伤害打一行日志，不改任何数值。
+-- 阶段 1：统计本体（队员 × 伤害类型、召唤物归属、本场 / 上一场、落盘），暂不含面板。
 --
 -- 目标版本：BG2EE 2.6.6.0 / 2.7.3.0（验证基线 EEex v1.3.1）
 --
 -- 加载时机：UI 初始化时由引擎加载 override 里的 M_*.lua，
 --           所以本文件顶层只能放纯 Lua；引擎函数一律推迟到
 --           EEex_Menu_AddAfterMainFileLoadedListener 的回调里调。
+--
+-- 调试：F9 在 EEex 控制台打印一份快照（累计 / 本场 / 上一场）。
 
 if EEex_Active == false then return end
 
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.2.0-stage0"
+gscs.VERSION = "0.3.0-stage1"
 
--- 阶段 0 开关
-gscs.DEBUG_DAMAGE = true    -- 每条伤害打一行（阶段 0 全开；样本够了关掉）
+-- 开关
+gscs.DEBUG_DAMAGE = false   -- 每条伤害打一行（阶段 0 的诊断用，平时关）
+gscs.DEBUG_BATTLE = true    -- 战斗开始/结束各打一行
 gscs.ACTIVATE_GATE = true   -- 运行期开闸：等价于把 CONCENTR.2DA 的 CHECK_MODE 写成 EEex-LuaFunction=...
 gscs.GATE_FUNC = "gsCombatStats_CheckConcentration"
 
--- DAMAGES.IDS 是位值不是序号（CRUSHING = 0），见调研文档 2.1
-gscs.TYPE_NAMES = {
-	[0]    = "crushing",
-	[1]    = "acid",
-	[2]    = "cold",
-	[4]    = "electricity",
-	[8]    = "fire",
-	[16]   = "piercing",
-	[32]   = "poison",
-	[64]   = "magic",
-	[128]  = "missile",
-	[256]  = "slashing",
-	[512]  = "magicfire",
-	[1024] = "magiccold",
-	[2048] = "stunning",
+------------------------------------------------------------
+-- 伤害类型
+--   DAMAGES.IDS 是位值不是序号（CRUSHING = 0）；统计里折成 1..15 的桶：
+--   1 crushing / 2 acid / 3 cold / 4 electricity / 5 fire / 6 piercing / 7 poison /
+--   8 magic / 9 missile / 10 slashing / 11 magicfire / 12 magiccold / 13 stunning /
+--   14 pure（类型字段全 1，0xFFFF0000，不吃类型抗性）/ 15 other（未知值）
+------------------------------------------------------------
+local TYPE_NAMES = {
+	"crushing", "acid", "cold", "electricity", "fire", "piercing", "poison",
+	"magic", "missile", "slashing", "magicfire", "magiccold", "stunning", "pure", "other",
+}
+local TYPE_COUNT = #TYPE_NAMES
+local IDX_PURE = 14
+local IDX_OTHER = 15
+
+local BIT_NAMES = {
+	[0]     = "crushing",
+	[1]     = "acid",
+	[2]     = "cold",
+	[4]     = "electricity",
+	[8]     = "fire",
+	[16]    = "piercing",
+	[32]    = "poison",
+	[64]    = "magic",
+	[128]   = "missile",
+	[256]   = "slashing",
+	[512]   = "magicfire",
+	[1024]  = "magiccold",
+	[2048]  = "stunning",
+	[65535] = "pure",
 }
 
-local stack = {}   -- 入口压栈、出口弹栈（LIFO，能容忍嵌套结算）
-local counters = { events = 0, orphan = 0, nested = 0, heal = 0, errors = 0 }
-gscs.counters = counters
+local BIT_TO_IDX = {
+	[0] = 1, [1] = 2, [2] = 3, [4] = 4, [8] = 5, [16] = 6, [32] = 7,
+	[64] = 8, [128] = 9, [256] = 10, [512] = 11, [1024] = 12, [2048] = 13,
+	[65535] = IDX_PURE,
+}
 
--- EEex 的字段名/环境不对时，userdata 索引会抛 Lua 错；而 EEex 的 GenLuaCall
--- 自己会把错误吞掉。阶段 0 唯一的观察通道就是这行日志，所以这里显式兜一下，
--- 让「字段名写错」以日志的形式暴露出来，而不是安静地什么都不打。
-local function reportError(tag, err)
-	if counters.errors >= 5 then return end
-	counters.errors = counters.errors + 1
-	print("[gscs] " .. tag .. " 出错：" .. tostring(err))
+local BIT_ORDER = { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048 }
+
+gscs.TYPE_NAMES = TYPE_NAMES
+gscs.TYPE_COUNT = TYPE_COUNT
+gscs.BIT_TO_IDX = BIT_TO_IDX
+gscs.IDX_PURE = IDX_PURE
+gscs.IDX_OTHER = IDX_OTHER
+
+-- 多类型组合按最低位归档（文档 2.1）；0xFFFF 单独算 pure
+local function typeIndex(typeBits)
+	local direct = BIT_TO_IDX[typeBits]
+	if direct then return direct end
+	for i = 1, #BIT_ORDER do
+		local b = BIT_ORDER[i]
+		if typeBits % (b * 2) >= b then return BIT_TO_IDX[b] end
+	end
+	return IDX_OTHER
+end
+
+local function nameOf(bits)
+	local single = BIT_NAMES[bits]
+	if single then return single end
+	local parts = {}
+	for _, b in ipairs(BIT_ORDER) do
+		if bits % (b * 2) >= b then table.insert(parts, BIT_NAMES[b]) end
+	end
+	if #parts == 0 then return "?" end
+	return table.concat(parts, "+")
+end
+
+------------------------------------------------------------
+-- 存储
+--   累计（落盘）:  gsdmg_<slot>_<type>  / gsdmg_sum_<type> / gsdmg_sm<slot>_<type> / gsdmg_ver
+--   本场（内存）:  cur / curSummon / curSummonBy
+--   上一场（内存）: last / lastSummon / lastSummonBy
+------------------------------------------------------------
+local SLOT_COUNT = 6
+local SCHEMA = 1
+local BATTLE_GAP = 2700       -- 90 s × 30 tick/s：无伤害超时才考虑结束
+local BATTLE_MAX_IDLE = 9000  -- 5 min：引擎一直说「还在打」时的硬上限
+local FLUSH_INTERVAL = 150    -- 5 s：累计值最多丢 5 秒
+local LOAD_JUMP = 60          -- 时间倒退超过 2 s 视为读档/新游戏
+local LONG_JUMP = 432000      -- 4 h：读档到更晚的时间也按重新载入处理
+
+local function newRow()
+	local r = {}
+	for i = 1, TYPE_COUNT do r[i] = 0 end
+	return r
+end
+
+local function newRows()
+	local r = {}
+	for s = 0, SLOT_COUNT - 1 do r[s] = newRow() end
+	return r
+end
+
+local acc, accSummon, accSummonBy
+local cur, curSummon, curSummonBy
+local last, lastSummon, lastSummonBy
+
+local meta = { loaded = false, seen = false, lastTick = 0, lastFlush = 0, dirty = false }
+local battle = { active = false, startTick = 0, lastTick = 0, lastDamageTick = 0, area = "", events = 0 }
+
+local function resetMemory()
+	acc, accSummon, accSummonBy = newRows(), newRow(), newRows()
+	cur, curSummon, curSummonBy = newRows(), newRow(), newRows()
+	last, lastSummon, lastSummonBy = newRows(), newRow(), newRows()
+	meta.loaded = false
+	meta.seen = false
+	meta.lastTick = 0
+	meta.dirty = false
+	battle.active = false
+	battle.events = 0
+	battle.area = ""
+end
+resetMemory()
+
+local function keyAcc(slot, t)  return "gsdmg_" .. slot .. "_" .. t end
+local function keySum(t)        return "gsdmg_sum_" .. t end
+local function keySumBy(slot, t) return "gsdmg_sm" .. slot .. "_" .. t end
+
+local function safeGetInt(name)
+	local ok, v = pcall(EEex_GameState_GetGlobalInt, name)
+	if ok and type(v) == "number" then return v end
+	return nil
+end
+
+local function safeSetInt(name, v)
+	pcall(EEex_GameState_SetGlobalInt, name, v)
+end
+
+local function loadAcc()
+	acc, accSummon, accSummonBy = newRows(), newRow(), newRows()
+
+	local ver = safeGetInt("gsdmg_ver")
+	if ver == nil then
+		-- 没有可读的 GAM（主菜单 / 会话未就绪）：保持未加载，等第一次进游戏再读
+		meta.loaded = false
+		return
+	end
+	if ver ~= SCHEMA then
+		-- 首次安装 / 旧 schema：内存清零，等下一次 flush 覆盖旧键
+		meta.loaded = true
+		meta.dirty = true
+		safeSetInt("gsdmg_ver", SCHEMA)
+		return
+	end
+
+	for s = 0, SLOT_COUNT - 1 do
+		for t = 1, TYPE_COUNT do
+			acc[s][t] = safeGetInt(keyAcc(s, t)) or 0
+			accSummonBy[s][t] = safeGetInt(keySumBy(s, t)) or 0
+		end
+	end
+	for t = 1, TYPE_COUNT do
+		accSummon[t] = safeGetInt(keySum(t)) or 0
+	end
+
+	meta.loaded = true
+	meta.dirty = false
+end
+
+local function flushAcc()
+	if not meta.loaded or not meta.dirty then return end
+	for s = 0, SLOT_COUNT - 1 do
+		for t = 1, TYPE_COUNT do
+			safeSetInt(keyAcc(s, t), acc[s][t])
+			safeSetInt(keySumBy(s, t), accSummonBy[s][t])
+		end
+	end
+	for t = 1, TYPE_COUNT do
+		safeSetInt(keySum(t), accSummon[t])
+	end
+	safeSetInt("gsdmg_ver", SCHEMA)
+	meta.dirty = false
+	meta.lastFlush = meta.lastTick
+end
+
+------------------------------------------------------------
+-- 引擎读数
+------------------------------------------------------------
+local function nowTicks()
+	local ok, t = pcall(Infinity_GetGameTicks)
+	if ok and type(t) == "number" then return t end
+	return 0
+end
+
+local function areaResref()
+	local ok, area = pcall(EEex_Area_GetVisible)
+	if not ok or not area then return "" end
+	local ok2, name = pcall(function() return area.m_resref:get() end)
+	if ok2 and type(name) == "string" then return name end
+	return ""
 end
 
 local function slotOf(sprite)
@@ -56,6 +222,116 @@ local function slotOf(sprite)
 	return -2
 end
 
+-- 引擎自己的「还在打」信号（CGameArea 字段，读不到就当 0）：
+--   m_nBattleSongCounter：CombatCounter 触发器读的那个计数（每次攻击刷新，逐渐递减）
+--   m_nEnemyCountLast / Work：引擎统计的附近敌人数（战斗音乐用）
+local function engineCombatSignals()
+	local song, enemy = 0, 0
+	local ok, area = pcall(EEex_Area_GetVisible)
+	if not ok or not area then return 0, 0 end
+
+	local ok2, v = pcall(function() return area.m_nBattleSongCounter end)
+	if ok2 and type(v) == "number" then song = v end
+
+	local ok3, w = pcall(function() return area.m_nEnemyCountLast end)
+	if ok3 and type(w) == "number" then enemy = w end
+	if enemy == 0 then
+		local ok4, w2 = pcall(function() return area.m_nEnemyCountWork end)
+		if ok4 and type(w2) == "number" then enemy = w2 end
+	end
+
+	return song, enemy
+end
+
+-- 非队员来源：看 m_lSummonedBy 是不是队员（召唤物归属）
+local function summonOwnerSlot(sprite)
+	if not sprite then return -1 end
+
+	local ok, id = pcall(function() return sprite.m_lSummonedBy.m_Instance end)
+	if not ok or type(id) ~= "number" or id == 0 or id == -1 then return -1 end
+
+	local ok2, owner = pcall(EEex_GameObject_Get, id)
+	if not ok2 or not owner then return -1 end
+
+	local ok3, isSprite = pcall(EEex_GameObject_IsSprite, owner, true)
+	if not ok3 or not isSprite then return -1 end
+
+	return slotOf(owner)
+end
+
+------------------------------------------------------------
+-- 战斗边界
+------------------------------------------------------------
+local function startBattle(now, area)
+	cur, curSummon, curSummonBy = newRows(), newRow(), newRows()
+	battle.active = true
+	battle.startTick = now
+	battle.lastTick = now
+	battle.lastDamageTick = now
+	battle.area = area
+	battle.events = 0
+	if gscs.DEBUG_BATTLE then
+		print(string.format("[gscs] 战斗开始 tick=%d area=%s", now, area))
+	end
+end
+
+local function endBattle(promote)
+	if gscs.DEBUG_BATTLE and battle.active then
+		print(string.format("[gscs] 战斗结束 tick=%d events=%d %s",
+			battle.lastTick, battle.events, promote and "（记入上一场）" or "（丢弃）"))
+	end
+	if promote then
+		last, lastSummon, lastSummonBy = cur, curSummon, curSummonBy
+	end
+	cur, curSummon, curSummonBy = newRows(), newRow(), newRows()
+	battle.active = false
+	battle.events = 0
+	flushAcc()
+end
+
+local function tickBattle(now, area)
+	if not battle.active then return end
+	if area ~= "" and battle.area ~= "" and area ~= battle.area then
+		endBattle(false)   -- 换图：丢弃本场
+		return
+	end
+
+	local idle = now - battle.lastDamageTick
+	if idle <= BATTLE_GAP then return end
+
+	if idle > BATTLE_MAX_IDLE then
+		endBattle(true)    -- 硬上限：不管引擎怎么说，都切场
+		return
+	end
+
+	local song, enemy = engineCombatSignals()
+	if song > 0 or enemy > 0 then
+		-- 引擎认为还在打（附近还有敌人 / 战斗计数没归零）：不切场
+		if gscs.DEBUG_BATTLE then
+			print(string.format("[gscs] 续场 idle=%d song=%d enemy=%d", idle, song, enemy))
+		end
+		return
+	end
+
+	if gscs.DEBUG_BATTLE then
+		print(string.format("[gscs] 超时切场 idle=%d song=%d enemy=%d", idle, song, enemy))
+	end
+	endBattle(true)
+end
+
+------------------------------------------------------------
+-- 入口：记下目标起始 HP 与 effect 的「定义」字段
+------------------------------------------------------------
+local stack = {}
+local counters = { events = 0, orphan = 0, nested = 0, negative = 0, errors = 0, battles = 0, sessionTotal = 0 }
+gscs.counters = counters
+
+local function reportError(tag, err)
+	if counters.errors >= 5 then return end
+	counters.errors = counters.errors + 1
+	print("[gscs] " .. tag .. " 出错：" .. tostring(err))
+end
+
 local function resOf(effect)
 	local res = effect.m_sourceRes
 	if not res then return "" end
@@ -63,22 +339,6 @@ local function resOf(effect)
 	return res or ""
 end
 
-local bitValues = { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048 }
-
-local function nameOf(bits)
-	local single = gscs.TYPE_NAMES[bits]
-	if single then return single end
-	local parts = {}
-	for _, b in ipairs(bitValues) do
-		if bits % (b * 2) >= b then table.insert(parts, gscs.TYPE_NAMES[b]) end
-	end
-	if #parts == 0 then return "?" end
-	return table.concat(parts, "+")
-end
-
-------------------------------------------------------------
--- 入口：记下目标起始 HP 与 effect 的「定义」字段
-------------------------------------------------------------
 local function onDamageStart(effect, sourceSprite, targetSprite)
 	local hp = targetSprite and targetSprite.m_baseStats.m_hitPoints or 0
 
@@ -110,7 +370,7 @@ local function onDamageStart(effect, sourceSprite, targetSprite)
 end
 
 ------------------------------------------------------------
--- 出口：用 HP 差拿「实际打进去的血」，和入口的「定义」对账
+-- 出口：HP 差 = 实际伤害（可为负），按符号累加
 ------------------------------------------------------------
 local function onDamageDone(effect, sourceSprite, targetSprite)
 	local rec = table.remove(stack)
@@ -122,8 +382,7 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 
 	local hpNow = targetSprite and targetSprite.m_baseStats.m_hitPoints or 0
 	local taken = rec.hp - hpNow
-	if taken < 0 then counters.heal = counters.heal + 1 end
-
+	if taken < 0 then counters.negative = counters.negative + 1 end
 	counters.events = counters.events + 1
 
 	if gscs.DEBUG_DAMAGE then
@@ -134,16 +393,129 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 			effect.m_effectAmount or 0, rec.hp, hpNow, taken, rec.srcSlot, rec.dstSlot, rec.depth))
 	end
 
-	-- 阶段 1 起：taken > 0 才计入伤害；召唤物归属与类型分桶在下一步接
+	local now = nowTicks()
+	local area = areaResref()
+
+	-- 读档 / 新游戏：时间大幅倒退或跳过很久 → 重新读累计
+	if not meta.loaded or (meta.seen and (now < meta.lastTick - LOAD_JUMP or now > meta.lastTick + LONG_JUMP)) then
+		if meta.dirty then flushAcc() end
+		loadAcc()
+		meta.lastFlush = now
+		last, lastSummon, lastSummonBy = newRows(), newRow(), newRows()
+		battle.active = false
+	end
+	meta.seen = true
+	meta.lastTick = now
+
+	tickBattle(now, area)
+
+	local srcSlot = rec.srcSlot
+	local dstSlot = rec.dstSlot
+	local ownerSlot = -1
+	if srcSlot < 0 and sourceSprite then
+		ownerSlot = summonOwnerSlot(sourceSprite)
+	end
+
+	-- 只有「队员造成 / 队员召唤物造成 / 队员承受」才续战斗、才入账
+	if srcSlot >= 0 or ownerSlot >= 0 or dstSlot >= 0 then
+		if not battle.active then
+			startBattle(now, area)
+			counters.battles = counters.battles + 1
+		end
+		battle.lastTick = now
+		battle.lastDamageTick = now
+		battle.events = battle.events + 1
+
+		if taken ~= 0 then
+			local idx = typeIndex(rec.typeBits)
+			if srcSlot >= 0 then
+				acc[srcSlot][idx] = acc[srcSlot][idx] + taken
+				cur[srcSlot][idx] = cur[srcSlot][idx] + taken
+				counters.sessionTotal = counters.sessionTotal + taken
+				meta.dirty = true
+			elseif ownerSlot >= 0 then
+				accSummon[idx] = accSummon[idx] + taken
+				accSummonBy[ownerSlot][idx] = accSummonBy[ownerSlot][idx] + taken
+				curSummon[idx] = curSummon[idx] + taken
+				curSummonBy[ownerSlot][idx] = curSummonBy[ownerSlot][idx] + taken
+				counters.sessionTotal = counters.sessionTotal + taken
+				meta.dirty = true
+			end
+		end
+
+		if now - meta.lastFlush >= FLUSH_INTERVAL then
+			flushAcc()
+		end
+	end
 end
 
 ------------------------------------------------------------
 -- 打断判定：与原版 CHECK_MODE=0 等价（受伤即打断）
--- 由 EEex_Sprite_Hook_OnCheckConcentration 逐个伤害条目调用
 ------------------------------------------------------------
 function gsCombatStats_CheckConcentration(sprite, damageData)
 	if not damageData then return false end
 	return (damageData.damageTaken or 0) > 0
+end
+
+------------------------------------------------------------
+-- 对外：给面板/调试用
+------------------------------------------------------------
+function gsCombatStats_GetStats()
+	return {
+		acc = acc, accSummon = accSummon, accSummonBy = accSummonBy,
+		cur = cur, curSummon = curSummon, curSummonBy = curSummonBy,
+		last = last, lastSummon = lastSummon, lastSummonBy = lastSummonBy,
+		meta = meta, battle = battle, types = TYPE_NAMES,
+	}
+end
+
+local function fmtRow(row)
+	local parts = {}
+	for t = 1, TYPE_COUNT do
+		if row[t] ~= 0 then parts[#parts + 1] = TYPE_NAMES[t] .. "=" .. row[t] end
+	end
+	if #parts == 0 then return "-" end
+	return table.concat(parts, " ")
+end
+
+local function fmtRows(rows)
+	local out = {}
+	for s = 0, SLOT_COUNT - 1 do
+		out[#out + 1] = "slot" .. s .. ": " .. fmtRow(rows[s])
+	end
+	return out
+end
+
+function gsCombatStats_Dump()
+	if not meta.loaded then loadAcc() end
+	if not meta.loaded then
+		print("[gscs] 没有可读的 GAM 变量（先进游戏再按 F9）")
+		return
+	end
+	pcall(function() tickBattle(nowTicks(), areaResref()) end)
+
+	local song, enemy = engineCombatSignals()
+	print(string.format(
+		"[gscs] === 本次会话 events=%d battles=%d sum=%d | 引擎 counter=%d enemy=%d 战斗=%s ===",
+		counters.events, counters.battles, counters.sessionTotal, song, enemy,
+		battle.active and "进行中" or "无"))
+
+	print("[gscs] === 累计（存档，含此前所有战斗）type_count=" .. TYPE_COUNT .. " ===")
+	for _, line in ipairs(fmtRows(acc)) do print("[gscs] " .. line) end
+	local summonLine = "召唤物合计: " .. fmtRow(accSummon)
+	for s = 0, SLOT_COUNT - 1 do
+		local r = fmtRow(accSummonBy[s])
+		if r ~= "-" then summonLine = summonLine .. " | slot" .. s .. ": " .. r end
+	end
+	print("[gscs] " .. summonLine)
+
+	print("[gscs] === 本场 tick=" .. battle.lastTick .. " events=" .. battle.events .. " ===")
+	for _, line in ipairs(fmtRows(cur)) do print("[gscs] " .. line) end
+	print("[gscs] 召唤物: " .. fmtRow(curSummon))
+
+	print("[gscs] === 上一场 ===")
+	for _, line in ipairs(fmtRows(last)) do print("[gscs] " .. line) end
+	print("[gscs] 召唤物: " .. fmtRow(lastSummon))
 end
 
 ------------------------------------------------------------
@@ -156,7 +528,7 @@ local function install()
 	local origStart = EEex_Sprite_Hook_OnDamageEffectStartingCalculations
 	local origDone  = EEex_Sprite_Hook_OnDamageEffectDone
 	if type(origStart) ~= "function" or type(origDone) ~= "function" then
-		print("[gscs] 没找到 EEex 的伤害钩子，阶段 0 未安装（EEex 版本不符？）")
+		print("[gscs] 没找到 EEex 的伤害钩子，阶段 1 未安装（EEex 版本不符？）")
 		return
 	end
 
@@ -175,7 +547,7 @@ local function install()
 	end
 
 	gscs.installed = true
-	print("[gscs] 阶段0：伤害钩子已接管（先调原函数，再记日志）")
+	print("[gscs] 阶段1：伤害钩子已接管（统计已开启，F9 打印快照）")
 end
 
 ------------------------------------------------------------
@@ -192,7 +564,28 @@ local function activateGate()
 
 	EEex_Sprite_Hook_OnLoadConcentrationCheckMode("EEex-LuaFunction=" .. gscs.GATE_FUNC)
 	gscs.gateActive = true
-	print("[gscs] 阶段0：闸门已开，判定函数 " .. gscs.GATE_FUNC)
+	print("[gscs] 阶段1：闸门已开，判定函数 " .. gscs.GATE_FUNC)
+end
+
+------------------------------------------------------------
+-- 会话销毁（回主菜单/退游戏）：内存里的累计清空，下次进游戏重新从 GAM 读
+------------------------------------------------------------
+if type(EEex_GameState_AddDestroyedListener) == "function" then
+	EEex_GameState_AddDestroyedListener(function()
+		resetMemory()
+	end)
+end
+
+------------------------------------------------------------
+-- F9 打印快照
+------------------------------------------------------------
+local F9 = (SDL_Keycode and SDL_Keycode.SDLK_F9) or 0x40000042
+if type(EEex_Key_AddPressedListener) == "function" then
+	EEex_Key_AddPressedListener(function(key)
+		if key ~= F9 then return end
+		local ok, err = pcall(gsCombatStats_Dump)
+		if not ok then print("[gscs] Dump 出错：" .. tostring(err)) end
+	end)
 end
 
 if type(EEex_Menu_AddAfterMainFileLoadedListener) == "function" then
@@ -201,12 +594,10 @@ if type(EEex_Menu_AddAfterMainFileLoadedListener) == "function" then
 		activateGate()
 	end)
 else
-	print("[gscs] 缺少 EEex_Menu_AddAfterMainFileLoadedListener，未安装阶段 0")
+	print("[gscs] 缺少 EEex_Menu_AddAfterMainFileLoadedListener，未安装阶段 1")
 end
 
--- TODO（阶段 1）
---   * 只统计 taken > 0，按 typeBits 映射到 0..12 分桶
---   * 召唤物归属：sourceSprite.m_lSummonedBy → EEex_GameObject_Get
---   * 战斗边界（30 s 无事件结束）、tick 计时
---   * 持久化：gsdmg_<slot>_<type> / gsdmg_sum_<type> / gsdmg_ver
---   * 面板：.menu + text lua，运行期 EEex_Menu_LoadFile 注册
+-- TODO（阶段 2/3）
+--   * 面板：.menu + text lua，运行期 EEex_Menu_LoadFile 注册（不透明背景、右上角关闭）
+--   * 手动清空「本场」/ 进战斗自动清零的开关
+--   * Part 2 观察模式：记录「会削成什么」，不改数值
