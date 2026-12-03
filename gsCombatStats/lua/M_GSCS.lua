@@ -1,5 +1,5 @@
 -- gsCombatStats —— 战斗伤害统计 / 超模伤害削弱
--- 阶段 1：统计本体（队员 × 伤害类型、召唤物归属、本场 / 上一场、落盘），暂不含面板。
+-- 阶段 1：统计本体（队员 × 伤害类型、队员承伤、召唤物归属、本场 / 上一场、落盘），暂不含面板。
 --
 -- 目标版本：BG2EE 2.6.6.0 / 2.7.3.0（验证基线 EEex v1.3.1）
 --
@@ -14,10 +14,11 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.3.0-stage1"
+gscs.VERSION = "0.4.0-stage1"
 
 -- 开关
 gscs.DEBUG_DAMAGE = false   -- 每条伤害打一行（阶段 0 的诊断用，平时关）
+gscs.DEBUG_TAKEN = false    -- 每条「队员承伤」打一行（承伤归类核对用）
 gscs.DEBUG_BATTLE = true    -- 战斗开始/结束各打一行
 gscs.ACTIVATE_GATE = true   -- 运行期开闸：等价于把 CONCENTR.2DA 的 CHECK_MODE 写成 EEex-LuaFunction=...
 gscs.GATE_FUNC = "gsCombatStats_CheckConcentration"
@@ -91,10 +92,44 @@ local function nameOf(bits)
 end
 
 ------------------------------------------------------------
+-- 承伤：只分两类，省存档字段
+--   物理  = crushing(0) / piercing(16) / missile(128) / slashing(256)
+--   非物理 = 其余（acid/cold/electricity/fire/poison/magic/magicfire/magiccold/stunning/pure/other）
+--   混合类型（同时含物理位与元素位）归非物理：宁可把物理部分算进非物理，
+--   也不把火伤算成物理（典型武器上的元素附加本来就是独立 effect，极少混合）。
+------------------------------------------------------------
+local KIND_COUNT = 2
+local KIND_PHYS, KIND_MAGIC = 1, 2
+local KIND_KEYS = { "phys", "magic" }
+local KIND_NAMES = { "物理", "非物理" }
+local PHYS_BITS = { [16] = true, [128] = true, [256] = true }
+
+local function damageKind(typeBits)
+	if typeBits == 0 then return KIND_PHYS end          -- crushing 的位值是 0，没有位可测
+	if typeBits == 0xFFFF then return KIND_MAGIC end    -- pure
+
+	local phys, other = false, false
+	for _, b in ipairs(BIT_ORDER) do
+		if typeBits % (b * 2) >= b then
+			if PHYS_BITS[b] then phys = true else other = true end
+		end
+	end
+	if phys and not other then return KIND_PHYS end
+	return KIND_MAGIC
+end
+
+gscs.KIND_KEYS = KIND_KEYS
+gscs.KIND_NAMES = KIND_NAMES
+gscs.KIND_PHYS = KIND_PHYS
+gscs.KIND_MAGIC = KIND_MAGIC
+gscs.damageKind = damageKind
+
+------------------------------------------------------------
 -- 存储
---   累计（落盘）:  gsdmg_<slot>_<type>  / gsdmg_sum_<type> / gsdmg_sm<slot>_<type> / gsdmg_ver
---   本场（内存）:  cur / curSummon / curSummonBy
---   上一场（内存）: last / lastSummon / lastSummonBy
+--   累计（落盘）:  gsdmg_<slot>_<type> / gsdmg_sum_<type> / gsdmg_sm<slot>_<type>
+--                  / gsdmg_tk<slot>_<kind>（承伤：1 物理 / 2 非物理） / gsdmg_ver
+--   本场（内存）:  cur / curSummon / curSummonBy / curTaken
+--   上一场（内存）: last / lastSummon / lastSummonBy / lastTaken
 ------------------------------------------------------------
 local SLOT_COUNT = 6
 local SCHEMA = 1
@@ -116,9 +151,21 @@ local function newRows()
 	return r
 end
 
-local acc, accSummon, accSummonBy
-local cur, curSummon, curSummonBy
-local last, lastSummon, lastSummonBy
+local function newKinds()
+	local r = {}
+	for i = 1, KIND_COUNT do r[i] = 0 end
+	return r
+end
+
+local function newKindRows()
+	local r = {}
+	for s = 0, SLOT_COUNT - 1 do r[s] = newKinds() end
+	return r
+end
+
+local acc, accSummon, accSummonBy, accTaken
+local cur, curSummon, curSummonBy, curTaken
+local last, lastSummon, lastSummonBy, lastTaken
 
 local meta = { loaded = false, seen = false, lastTick = 0, lastFlush = 0, dirty = false }
 local battle = { active = false, startTick = 0, lastTick = 0, lastDamageTick = 0, area = "", events = 0 }
@@ -127,6 +174,7 @@ local function resetMemory()
 	acc, accSummon, accSummonBy = newRows(), newRow(), newRows()
 	cur, curSummon, curSummonBy = newRows(), newRow(), newRows()
 	last, lastSummon, lastSummonBy = newRows(), newRow(), newRows()
+	accTaken, curTaken, lastTaken = newKindRows(), newKindRows(), newKindRows()
 	meta.loaded = false
 	meta.seen = false
 	meta.lastTick = 0
@@ -140,6 +188,7 @@ resetMemory()
 local function keyAcc(slot, t)  return "gsdmg_" .. slot .. "_" .. t end
 local function keySum(t)        return "gsdmg_sum_" .. t end
 local function keySumBy(slot, t) return "gsdmg_sm" .. slot .. "_" .. t end
+local function keyTaken(slot, k) return "gsdmg_tk" .. slot .. "_" .. k end
 
 local function safeGetInt(name)
 	local ok, v = pcall(EEex_GameState_GetGlobalInt, name)
@@ -153,6 +202,7 @@ end
 
 local function loadAcc()
 	acc, accSummon, accSummonBy = newRows(), newRow(), newRows()
+	accTaken = newKindRows()
 
 	local ver = safeGetInt("gsdmg_ver")
 	if ver == nil then
@@ -173,6 +223,9 @@ local function loadAcc()
 			acc[s][t] = safeGetInt(keyAcc(s, t)) or 0
 			accSummonBy[s][t] = safeGetInt(keySumBy(s, t)) or 0
 		end
+		for k = 1, KIND_COUNT do
+			accTaken[s][k] = safeGetInt(keyTaken(s, k)) or 0
+		end
 	end
 	for t = 1, TYPE_COUNT do
 		accSummon[t] = safeGetInt(keySum(t)) or 0
@@ -188,6 +241,9 @@ local function flushAcc()
 		for t = 1, TYPE_COUNT do
 			safeSetInt(keyAcc(s, t), acc[s][t])
 			safeSetInt(keySumBy(s, t), accSummonBy[s][t])
+		end
+		for k = 1, KIND_COUNT do
+			safeSetInt(keyTaken(s, k), accTaken[s][k])
 		end
 	end
 	for t = 1, TYPE_COUNT do
@@ -220,6 +276,26 @@ local function slotOf(sprite)
 	local ok, idx = pcall(EEex_Sprite_GetPortraitIndex, sprite)
 	if ok and type(idx) == "number" then return idx end
 	return -2
+end
+
+-- 身份核对（F9）：槽位会随换位/离队变化，CRE resref 不会；名字只用于展示。
+-- 这几个只给调试用，事件路径上不调用（每事件多一次字段读没必要）。
+local function resrefOf(sprite)
+	local ok, res = pcall(function() return sprite.m_resref:get() end)
+	if ok and type(res) == "string" then return res end
+	return "?"
+end
+
+local function displayNameOf(sprite)
+	local ok, name = pcall(EEex_Sprite_GetName, sprite)
+	if ok and type(name) == "string" then return name end
+	return "?"
+end
+
+local function uuidOf(sprite)
+	local ok, u = pcall(function() return sprite:getUUID() end)
+	if ok and type(u) == "number" then return u end
+	return nil
 end
 
 -- 引擎自己的「还在打」信号（CGameArea 字段，读不到就当 0）：
@@ -281,9 +357,10 @@ local function endBattle(promote)
 			battle.lastTick, battle.events, promote and "（记入上一场）" or "（丢弃）"))
 	end
 	if promote then
-		last, lastSummon, lastSummonBy = cur, curSummon, curSummonBy
+		last, lastSummon, lastSummonBy, lastTaken = cur, curSummon, curSummonBy, curTaken
 	end
 	cur, curSummon, curSummonBy = newRows(), newRow(), newRows()
+	curTaken = newKindRows()
 	battle.active = false
 	battle.events = 0
 	flushAcc()
@@ -393,6 +470,14 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 			effect.m_effectAmount or 0, rec.hp, hpNow, taken, rec.srcSlot, rec.dstSlot, rec.depth))
 	end
 
+	if gscs.DEBUG_TAKEN and rec.dstSlot >= 0 then
+		local k = damageKind(rec.typeBits)
+		print(string.format(
+			"[gscs] TK #%d dst=%d kind=%s dtype=%d(%s) mode=%d srcType=%d srcRes=[%s] amtIn=%d taken=%d hp=%d->%d",
+			counters.events, rec.dstSlot, KIND_KEYS[k], rec.typeBits, nameOf(rec.typeBits),
+			rec.mode, rec.srcType, rec.res, rec.amtIn, taken, rec.hp, hpNow))
+	end
+
 	local now = nowTicks()
 	local area = areaResref()
 
@@ -402,6 +487,7 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 		loadAcc()
 		meta.lastFlush = now
 		last, lastSummon, lastSummonBy = newRows(), newRow(), newRows()
+		lastTaken = newKindRows()
 		battle.active = false
 	end
 	meta.seen = true
@@ -443,6 +529,14 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 			end
 		end
 
+		-- 承伤：只记队员为目标、只记正的 HP 差（负的是治疗/抗性>100%，不进这个桶）
+		if dstSlot >= 0 and taken > 0 then
+			local k = damageKind(rec.typeBits)
+			accTaken[dstSlot][k] = accTaken[dstSlot][k] + taken
+			curTaken[dstSlot][k] = curTaken[dstSlot][k] + taken
+			meta.dirty = true
+		end
+
 		if now - meta.lastFlush >= FLUSH_INTERVAL then
 			flushAcc()
 		end
@@ -462,10 +556,10 @@ end
 ------------------------------------------------------------
 function gsCombatStats_GetStats()
 	return {
-		acc = acc, accSummon = accSummon, accSummonBy = accSummonBy,
-		cur = cur, curSummon = curSummon, curSummonBy = curSummonBy,
-		last = last, lastSummon = lastSummon, lastSummonBy = lastSummonBy,
-		meta = meta, battle = battle, types = TYPE_NAMES,
+		acc = acc, accSummon = accSummon, accSummonBy = accSummonBy, accTaken = accTaken,
+		cur = cur, curSummon = curSummon, curSummonBy = curSummonBy, curTaken = curTaken,
+		last = last, lastSummon = lastSummon, lastSummonBy = lastSummonBy, lastTaken = lastTaken,
+		meta = meta, battle = battle, types = TYPE_NAMES, kinds = KIND_KEYS,
 	}
 end
 
@@ -486,6 +580,18 @@ local function fmtRows(rows)
 	return out
 end
 
+local function fmtKindRow(row)
+	return KIND_KEYS[1] .. "=" .. row[1] .. " " .. KIND_KEYS[2] .. "=" .. row[2]
+end
+
+local function fmtKindRows(rows)
+	local out = {}
+	for s = 0, SLOT_COUNT - 1 do
+		out[#out + 1] = "slot" .. s .. ": " .. fmtKindRow(rows[s])
+	end
+	return out
+end
+
 function gsCombatStats_Dump()
 	if not meta.loaded then loadAcc() end
 	if not meta.loaded then
@@ -500,6 +606,38 @@ function gsCombatStats_Dump()
 		counters.events, counters.battles, counters.sessionTotal, song, enemy,
 		battle.active and "进行中" or "无"))
 
+	-- 队伍身份：用来核对「换位 / 离队重招」时哪个字段不该变。
+	-- pidx = 头像序（= 现在的记账维度），cidx = 队伍序，resref = 候选主键。
+	local members = 0
+	local okN, n = pcall(EEex_Sprite_GetNumCharacters)
+	if okN and type(n) == "number" then members = n end
+	print(string.format(
+		"[gscs] === 队伍身份 人数=%d（pidx 是头像序、cidx 是队伍序，换位/离队时这两列会变；resref 不该变）===",
+		members))
+	for i = 0, SLOT_COUNT - 1 do
+		local sprite
+		pcall(function() sprite = EEex_Sprite_GetInPortrait(i) end)
+		if sprite then
+			local cidx = -2
+			local okC, c = pcall(EEex_Sprite_GetCharacterIndex, sprite)
+			if okC and type(c) == "number" then cidx = c end
+
+			local uuid = uuidOf(sprite)
+			local uuidText = "-"
+			if uuid then
+				local okH, hex = pcall(EEex_ToHex, uuid, 16)
+				if okH and type(hex) == "string" then
+					uuidText = hex
+				else
+					uuidText = string.format("%.0f", uuid)
+				end
+			end
+
+			print(string.format("[gscs] pidx=%d cidx=%d resref=[%s] name=[%s] uuid=%s",
+				i, cidx, resrefOf(sprite), displayNameOf(sprite), uuidText))
+		end
+	end
+
 	print("[gscs] === 累计（存档，含此前所有战斗）type_count=" .. TYPE_COUNT .. " ===")
 	for _, line in ipairs(fmtRows(acc)) do print("[gscs] " .. line) end
 	local summonLine = "召唤物合计: " .. fmtRow(accSummon)
@@ -508,14 +646,20 @@ function gsCombatStats_Dump()
 		if r ~= "-" then summonLine = summonLine .. " | slot" .. s .. ": " .. r end
 	end
 	print("[gscs] " .. summonLine)
+	print("[gscs] 承伤（phys=物理 / magic=非物理）:")
+	for _, line in ipairs(fmtKindRows(accTaken)) do print("[gscs] " .. line) end
 
 	print("[gscs] === 本场 tick=" .. battle.lastTick .. " events=" .. battle.events .. " ===")
 	for _, line in ipairs(fmtRows(cur)) do print("[gscs] " .. line) end
 	print("[gscs] 召唤物: " .. fmtRow(curSummon))
+	print("[gscs] 承伤:")
+	for _, line in ipairs(fmtKindRows(curTaken)) do print("[gscs] " .. line) end
 
 	print("[gscs] === 上一场 ===")
 	for _, line in ipairs(fmtRows(last)) do print("[gscs] " .. line) end
 	print("[gscs] 召唤物: " .. fmtRow(lastSummon))
+	print("[gscs] 承伤:")
+	for _, line in ipairs(fmtKindRows(lastTaken)) do print("[gscs] " .. line) end
 end
 
 ------------------------------------------------------------

@@ -44,6 +44,14 @@ end
 
 function EEex_Sprite_GetPortraitIndex(sprite) return sprite.slot end
 
+local G_members = 0
+local G_portraits = {}
+function EEex_Sprite_GetNumCharacters() return G_members end
+function EEex_Sprite_GetInPortrait(i) return G_portraits[i] end
+function EEex_Sprite_GetCharacterIndex(sprite) return sprite.cidx or sprite.slot end
+function EEex_Sprite_GetName(sprite) return sprite.name or "?" end
+function EEex_ToHex(n, width) return string.format("0x%X", n) end
+
 local G_objects = {}
 function EEex_GameObject_Get(id) return G_objects[id] end
 function EEex_GameObject_IsSprite(obj, allowDead) return obj ~= nil and obj.isSprite ~= false end
@@ -134,6 +142,7 @@ expect("队员0 fire=30", S().acc[0][IDX.fire] == 30, tostring(S().acc[0][IDX.fi
 expect("本场 fire=30", S().cur[0][IDX.fire] == 30, tostring(S().cur[0][IDX.fire]))
 expect("战斗已开始", S().battle.active == true)
 expect("战斗事件数 1", S().battle.events == 1, tostring(S().battle.events))
+expect("队员0 无承伤", S().accTaken[0][1] == 0 and S().accTaken[0][2] == 0)
 
 ------------------------------------------------------------
 -- 2) 队员 0 的召唤物打敌人：magic 12
@@ -160,6 +169,8 @@ hit(makeEffect({ flags = 0, amt = 5 }), enemy3, hero2, 75)
 
 expect("队员2 无输出", S().acc[2][IDX.crushing] == 0, tostring(S().acc[2][IDX.crushing]))
 expect("战斗事件数 3", S().battle.events == 3, tostring(S().battle.events))
+expect("队员2 承伤 phys=5", S().accTaken[2][1] == 5, tostring(S().accTaken[2][1]))
+expect("队员2 承伤 magic=0", S().accTaken[2][2] == 0, tostring(S().accTaken[2][2]))
 
 ------------------------------------------------------------
 -- 4) 无伤害超过 90 s，且引擎没有「还在打」信号：本场进上一场，再开新场
@@ -246,6 +257,30 @@ expect("再次落盘", GLOBALS["gsdmg_0_" .. IDX.fire] == 1011, tostring(GLOBALS
 expect("pure 落盘", GLOBALS["gsdmg_0_" .. IDX.pure] == 4, tostring(GLOBALS["gsdmg_0_" .. IDX.pure]))
 
 ------------------------------------------------------------
+-- 7b) 承伤：只分物理 / 非物理，且只记队员为目标
+------------------------------------------------------------
+G_ticks = 250
+local heroT = makeSprite(4, 100)
+local foe = makeSprite(-1, 100)
+
+hit(makeEffect({ flags = 0, amt = 7 }), foe, heroT, 93)                  -- crushing → 物理
+hit(makeEffect({ flags = 256 * 65536, amt = 5 }), foe, heroT, 88)        -- slashing → 物理
+hit(makeEffect({ flags = 8 * 65536, amt = 4 }), foe, heroT, 84)          -- fire → 非物理
+hit(makeEffect({ flags = 0xFFFF * 65536, amt = 3 }), foe, heroT, 81)     -- pure → 非物理
+hit(makeEffect({ flags = (16 + 8) * 65536, amt = 2 }), foe, heroT, 79)   -- piercing+fire 混合 → 非物理
+
+expect("承伤 phys=12", S().accTaken[4][1] == 12, tostring(S().accTaken[4][1]))
+expect("承伤 magic=9", S().accTaken[4][2] == 9, tostring(S().accTaken[4][2]))
+expect("承伤本场同步", S().curTaken[4][1] == 12 and S().curTaken[4][2] == 9)
+
+G_ticks = 400   -- 距上次落盘 > FLUSH_INTERVAL，顺手验证 tk 键
+hit(makeEffect({ flags = 8 * 65536, amt = 1 }), foe, heroT, 90)          -- 负伤害（治疗）→ 不计
+expect("负伤害不计入承伤", S().accTaken[4][2] == 9, tostring(S().accTaken[4][2]))
+expect("承伤落盘 phys", GLOBALS["gsdmg_tk4_1"] == 12, tostring(GLOBALS["gsdmg_tk4_1"]))
+expect("承伤落盘 magic", GLOBALS["gsdmg_tk4_2"] == 9, tostring(GLOBALS["gsdmg_tk4_2"]))
+expect("敌人挨打不算承伤", S().accTaken[0][1] == 0 and S().accTaken[0][2] == 0)
+
+------------------------------------------------------------
 -- 8) 会话销毁：内存清零，下次事件从 GAM 重载
 ------------------------------------------------------------
 assert(listeners.destroyed, "应注册销毁监听")
@@ -261,11 +296,27 @@ expect("重载后 1013", S().acc[0][IDX.fire] == 1013, tostring(S().acc[0][IDX.f
 -- 9) F9 快照
 ------------------------------------------------------------
 output = {}
+G_members = 2
+G_portraits = {
+	[0] = { slot = 0, cidx = 0, name = "贾希拉",
+		m_resref = makeRes("jaheira"), getUUID = function() return 0xABCDEF end },
+	[1] = { slot = 1, cidx = 1, name = "明斯克",
+		m_resref = makeRes("minsc"), getUUID = function() return 0x123456 end },
+}
 listeners.key(0x40000042)
 expect("快照标题", has("累计（存档"))
 expect("快照含会话行", has("本次会话"))
 expect("快照含 pure", has("pure=4"))
 expect("快照含召唤物", has("召唤物合计"))
+expect("快照含队伍人数", has("队伍身份 人数=2"))
+expect("快照含第一人 resref", has("resref=[jaheira]"))
+expect("快照含第一人名字", has("name=[贾希拉]"))
+expect("快照含 uuid", has("uuid=0xABCDEF"))
+expect("快照含队伍序", has("pidx=1 cidx=1 resref=[minsc]"))
+expect("快照含承伤标题", has("承伤（phys=物理"))
+expect("快照含承伤数值", has("slot4: phys=12 magic=9"))
+G_portraits = {}
+G_members = 0
 
 ------------------------------------------------------------
 -- 10) 没有会话（主菜单/未进游戏）时 F9 不炸、不污染 loaded
