@@ -5,7 +5,9 @@
 > 当前状态：**阶段 1（统计本体）**。两个组件安装流程可用；`M_GSCS.lua` 已接上
 > `CGameEffectDamage::ApplyEffect()` 的入口/出口两个 Lua 钩子，按 **15 类**（13 类 + `pure` + `other`）
 > 统计队员 / 队员召唤物的实际伤害，另外统计**队员承伤**（只分物理 / 非物理两桶），
-> 维护「本场 / 上一场」，并把累计写进 GAM 全局整数。**不改任何伤害数值**；面板还没做（阶段 1.5）。
+> 维护「本场 / 上一场」，并**按 EEex UUID 派生的 tag** 把累计写进 GAM 全局整数（schema 3）。
+> 治疗另自装 `CGameEffectHeal::ApplyEffect` 的汇编钩子，**默认只观察（打日志）不入账**。
+> **不改任何伤害数值**；面板还没做（阶段 1.5）。
 
 ## 组件
 
@@ -49,6 +51,7 @@ docs/
 | 项 | 规则 |
 |---|---|
 | 统计对象 | 队员造成的伤害（来源是队员本人，或队员的召唤物） |
+| 记账维度 | **EEex UUID 派生的 tag**（`u` + uuid 后 8 位十六进制）：队员的 `m_resref` 实测恒为 `CHARBASE`，区分不了人；UUID 随精灵存进存档，换位 / 换图 / 读档都不变。无 UUID 时才退到 resref（跳过 `CHARBASE`），再退到 `x<slot>` |
 | 数值 | 出口 HP 差，按符号累加（负值抵减，不单列治疗） |
 | 类型 | 15 桶：`crushing/acid/…/stunning` + `pure`（`0xFFFF0000`）+ `other`（未知值或未命中） |
 | 多类型组合 | 按最低位归档（不做排列组合） |
@@ -57,23 +60,42 @@ docs/
 | 本场 / 上一场 | 纯内存；超时结束时本场进上一场 |
 | 累计 | 写 GAM 全局整数，每 5 s 或战斗结束落盘 |
 | 承伤（队员） | 只分**物理 / 非物理**两桶（省字段）：物理 = 钝/刺/斩/远程，其余全算非物理；混合类型归非物理；只算实际掉的血、负伤害不计 |
+| 治疗 | 自装 `CGameEffectHeal::ApplyEffect` 钩子（入口 + 出口），按**提供者**记两桶：给队伍 / 其他；另记每人**实际收到**的治疗。默认 `HEAL_ACCOUNT=false` 只打日志 |
 
-**落盘键**（当前 208 个）：`gsdmg_<slot>_<type>`、`gsdmg_sum_<type>`、`gsdmg_sm<slot>_<type>`、
-`gsdmg_tk<slot>_<kind>`（`1` 物理 / `2` 非物理）、`gsdmg_ver`。
-> ⚠️ 这里的 `<slot>` 是**头像槽位**：拖拽换位、中间有人离队都会让统计错位（而且是写进存档的错位）。
-> 目标形态是改成按 **CRE resref** 派生的身份键（`gsdmg_<tag>_<type>`，schema 2），见设计文档 2.3.1。
+**落盘键**（schema 3，按 tag 记账；键数随在队人数增长，不固定）：
 
-**调试**：聊天/游戏界面按 **F9**，EEex 控制台会打印「累计 / 本场 / 上一场」快照，每段带一行承伤
-（`slotN: phys=… magic=…`），第一行还会给出 `本次会话 events/battles/sum` 与引擎的
-`counter/enemy` 两个信号；紧接着是按头像序的**队伍身份**：
+| 键 | 数量 | 内容 |
+|---|---|---|
+| `gsdmg_<tag>_<type>` | 15 / 人 | 队员累计（有符号） |
+| `gsdmg_sm_<tag>_<type>` | 15 / 人 | 召唤物按主人拆 |
+| `gsdmg_tk<tag>_<kind>` | 2 / 人 | 承伤（`1` 物理 / `2` 非物理） |
+| `gsdmg_hl<tag>_<kind>` | 2 / 人 | 提供的治疗（`1` 给队伍 / `2` 其他；`HEAL_ACCOUNT` 打开后才写） |
+| `gsdmg_hlr<tag>` | 1 / 人 | 该队员实际收到的有效治疗 |
+| `gsdmg_sum_<type>` | 15 | 召唤物合计 |
+| `gsdmg_ver` | 1 | schema 版本（当前 `3`） |
+
+> `<tag>` 是 EEex UUID 派生的身份键（如 `u00000017`），不再是头像槽位，也不是 resref。
+> schema 1（槽位键）与 schema 2（resref 键）都直接弃用（旧键留在 GAM 里不动，新键从 0 起算）；
+> 只有当前在队的队员会被写，离队者的键原地保留，回队时接着累加。
+
+**调试**：聊天/游戏界面按 **F9**，EEex 控制台会打印「累计 / 本场 / 上一场」快照，每段按队伍顺序
+逐人一行（`slotN tag=…: …`），承伤 / 治疗行是
+`slotN tag=…: phys=… magic=… | 治疗 队伍=… 其他=… 受到=…`，第一行还会给出
+`本次会话 events/battles/sum/heal` 与引擎的 `counter/enemy` 两个信号；紧接着是按头像序的**队伍身份**：
 
 ```
-[gscs] === 队伍身份 人数=6（pidx 是头像序、cidx 是队伍序，换位/离队时这两列会变；resref 不该变）===
-[gscs] pidx=0 cidx=0 resref=[jaheira] name=[贾希拉] uuid=0x...
+[gscs] === 队伍身份 人数=6（pidx 头像序 / cidx 队伍序会变；记账按 tag = EEex UUID）===
+[gscs] pidx=0 cidx=0 resref=[CHARBASE] tag=u00000017 name=[jedi] uuid=0x0000000000000017
 ```
 
 （`gscs.DEBUG_BATTLE` 控制开/结束/续场各一行；`gscs.DEBUG_DAMAGE` 打开后是逐条伤害日志；
 `gscs.DEBUG_TAKEN` 打开后只打「目标是队员」的承伤行，带 `kind=phys/magic`。）
+
+> **崩溃排查**：EEex 只把 `print` 写到控制台，进程一崩窗口就没了，所以关键步骤（启动、修复钩子安装、
+> 治疗钩子每一步、每条 `HL`）同时追加到游戏根目录的 **`gsCombatStats.log`**（UTF-8，逐行 flush+close）。
+> 崩了先看这个文件的最后几行，就能知道崩在哪一步。
+> 另一个更省事的办法：`EEex/loader/InfinityLoader.ini` 里有 `LogFile=`（默认空），填一个文件名就能把
+> **整个控制台输出**镜像过去，包括 EEex 自己的 `INFO: LPRINT:` 行。
 
 > **累计 ≠ 本场 + 上一场**：`累计` 是写进存档的历史总和（跨战斗、跨会话），
 > 只有当这份存档里此前一场都没打过时，它才等于「本场 + 上一场」。要核对有没有重复计数，
@@ -81,15 +103,20 @@ docs/
 
 已知限制：
 
-- **记账维度是头像槽位**：换位/中间有人离队会让累计值错位（且会写进存档）。F9 的「队伍身份」
-  行已经能核对候选身份字段（resref/name/uuid），改成按 resref 记账的方案见设计文档 2.3.1；
-- 读档靠「游戏时间倒退 / 跳进 4 小时」识别；读一份时间更晚（<4 h）的档识别不出来；
+- 读档靠「游戏时间倒退 / 跳进 4 小时」识别；读一份时间更晚（<4 h）的档识别不出来。
+  识别为「倒退」时**不 flush**（GAM 已是新档，写进去会污染它）；「前跳」（长休息）才先落盘；
+- **队员的 `m_resref` 恒为 `CHARBASE`**（2026-12-03 实测，含主角），所以身份只能靠 UUID；
+  EEex 在导出角色 / 克隆时会剥掉 UUID，导入的新角色会拿新 UUID（累计从 0 起算）；
+  若某角色连 UUID 都取不到，才退到 resref，再退到 `x<slot>` 并打警告；
 - 超时切换是惰性的（EEex 没有 tick 监听），下一条伤害或按 F9 时才落定「上一场」；
 - 引擎战斗信号读的是 `CGameArea.m_nBattleSongCounter` / `m_nEnemyCountLast`，**字段名还没在游戏内验证**；
   读不到就退回「只看 90 s」，F9 第一行会显示这两个值方便确认；
-- **治疗未实现**：原版治疗走 opcode 17（`CGameEffectHeal::ApplyEffect`），EEex 没有对应钩子。
-  已定口径与方案（每人 2 桶：给队伍/其他，外加被治疗总量；需要自装汇编钩），见设计文档 **2.2.2**，
-  排在阶段 1.6（风险最高，最后做）；
+- **治疗**：`gsCombatStats_HealStart/HealDone` 由自装钩子驱动（启动时自动装，F10 可手动补装）。装钩子要
+  `EEex_DisableCodeProtection()` / `EEex_EnableCodeProtection()` 成对包住（InfinityLoader 默认把代码段设成
+  受保护，不关就写不进 `.text`，会直接崩）；日志会按顺序打
+  「代码保护 API → JIT 自检 → 试写死区 → 核对签名 → 装入口 → 装出口」，崩在哪一步一眼能看出来。
+  装好后 `HEAL_ACCOUNT = true`，治疗开始入账；**但 `srcId <= 0` 的再生类周期自愈不入账**
+  （实测每秒一条、满血也触发，进了「受到」就会把数字拉偏），只写日志并计入 F9 首行的 `self=`。
 - 召唤物承伤暂不统计；面板、自动清零开关留到下一阶段。
 
 ## 阶段 0：观察日志
@@ -104,6 +131,12 @@ docs/
 | `gscs.DEBUG_TAKEN` | `false` | 每次**队员承伤**打一行日志，带 `kind=phys/magic`（承伤归类核对用） |
 | `gscs.DEBUG_BATTLE` | `true` | 战斗开始 / 结束各打一行 |
 | `gscs.ACTIVATE_GATE` | `true` | 打开钩子闸门；关掉则完全静默、也不接管打断判定 |
+| `gscs.HEAL_HOOK` | `true` | 是否在启动（菜单载入回调）时自动装治疗钩子；装的时候会自动关/开代码保护 |
+| `gscs.HEAL_EXIT_HOOK` | `true` | 是否同时装出口钩子（读 HP 差）。函数只有一个 `ret`，入口/出口严格 1:1；出问题就先关掉只留入口 |
+| `gscs.HEAL_PROBE` | `true` | 装钩子前先往 `.text` 的 `0xCC` 死区写一次 `jmp`，验证 JITAt 真的能写；日志会回读 8 字节 |
+| `gscs.HEAL_ACCOUNT` | `true` | 治疗是否入账（写 `gsdmg_hl*`）；关闭时只打日志，不动存档。`srcId <= 0` 的再生类自愈始终不入账 |
+| `gscs.DEBUG_HEAL` | `true` | 每次治疗打一行 `HL` 日志（观察期用来核对来源字段） |
+| `gscs.LOG_FILE` | `true` | 关键步骤 / 安装结果 / `HL` 行同时写游戏目录的 `gsCombatStats.log`（逐行 flush，崩溃后仍在） |
 
 日志走 `print()` → EEex 控制台（`INFO: LPRINT:`），一行一条，字段固定：
 
@@ -119,6 +152,17 @@ docs/
 - `taken`：起始 HP − 当前 HP；负数=负贡献（照常累加，不单列「治疗」）
 - `src/dst`：队员槽位（`-1` 非队员，`-2` 不是精灵/取不到）
 
+治疗日志（`DEBUG_HEAL`，观察期默认开）：
+
+```
+[gscs] HL #3 hp=41->63 healed=22 srcId=1234 srcSlot=0 srcType=1 srcRes=[SPPR101] amtIn=30 dstSlot=2
+```
+
+- `healed`：HP 实涨（负值=掉血，不计入治疗；0 = 过量治疗）
+- `srcId`：effect 的 `m_sourceId`（钩子拿不到 sourceSprite，只能靠它反查施法者）
+- `srcType/srcRes`：用来区分法术（1）/ 物品（2）/ 天生能力；药水与再生也在观察范围内
+- `dstSlot`：受益者槽位（`-1` = 非队员，比如召唤物/友军）
+
 桩测（工作区根目录，两个运行时都要跑、输出应一致）：
 
 ```
@@ -128,7 +172,7 @@ C:\tools\lua-5.2.4_Win64_bin\lua52.exe bg-eeex-combat-stats\tests\stage1_smoke.l
 C:\ProgramData\anaconda3\python.exe -X utf8 tools\luajit_run.py bg-eeex-combat-stats\tests\stage1_smoke.lua
 ```
 
-预期：`stage0` → `ALL PASS (8 events)`；`stage1` → `ALL PASS (battles=6, events=20)`。
+预期：`stage0` → `ALL PASS (8 events)`；`stage1` → `ALL PASS (battles=6, events=22)`。
 
 ## 设计要点
 

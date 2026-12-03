@@ -1,5 +1,6 @@
 -- gsCombatStats —— 战斗伤害统计 / 超模伤害削弱
 -- 阶段 1：统计本体（队员 × 伤害类型、队员承伤、召唤物归属、本场 / 上一场、落盘），暂不含面板。
+-- 记账维度：EEex UUID（队员的 m_resref 恒为 CHARBASE，区分不了人），落盘 schema 3，见设计文档 2.3.1。
 --
 -- 目标版本：BG2EE 2.6.6.0 / 2.7.3.0（验证基线 EEex v1.3.1）
 --
@@ -14,7 +15,7 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.4.0-stage1"
+gscs.VERSION = "0.8.3-stage1"
 
 -- 开关
 gscs.DEBUG_DAMAGE = false   -- 每条伤害打一行（阶段 0 的诊断用，平时关）
@@ -22,6 +23,62 @@ gscs.DEBUG_TAKEN = false    -- 每条「队员承伤」打一行（承伤归类�
 gscs.DEBUG_BATTLE = true    -- 战斗开始/结束各打一行
 gscs.ACTIVATE_GATE = true   -- 运行期开闸：等价于把 CONCENTR.2DA 的 CHECK_MODE 写成 EEex-LuaFunction=...
 gscs.GATE_FUNC = "gsCombatStats_CheckConcentration"
+gscs.HEAL_HOOK = true       -- 启动时自动装治疗钩子（走菜单载入回调）
+gscs.HEAL_EXIT_HOOK = true  -- 出口钩子：读 HP 差（入口→出口严格 1:1，已反汇编确认单出口）
+gscs.HEAL_HOOK_EXPERIMENTAL = true -- 实验开关：false 时完全不碰汇编
+gscs.HEAL_PROBE = true      -- 装钩子前先往 .text 的 0xCC 死区写一次，验证 JITAt 可用
+gscs.HEAL_ACCOUNT = true    -- 治疗入账（0.8.2 起默认开）：无来源的再生类自愈不入账
+gscs.DEBUG_HEAL = true      -- 每条治疗打一行（含来源 id / sourceType / resref）
+gscs.LOG_FILE = true        -- 关键步骤与 HL 同时写游戏目录的 gsCombatStats.log（崩溃后还在）
+
+------------------------------------------------------------
+-- 崩溃安全的步骤日志
+--   EEex 只往控制台 print，进程一崩窗口就跟着没了；所以关键步骤同时写文件，
+--   每行 flush + close（不依赖缓冲），崩在哪一步看最后一行即可。
+--   路径相对游戏根目录（和 BuffBot 的 log 同一写法）。
+------------------------------------------------------------
+local LOG_PATH = "gsCombatStats.log"
+local logUsable = nil
+
+local function fileLog(msg)
+	if gscs.LOG_FILE == false then return end
+	if logUsable == nil then
+		logUsable = (type(io) == "table" and type(io.open) == "function")
+	end
+	if not logUsable then return end
+
+	local ok, f = pcall(io.open, LOG_PATH, "a")
+	if not ok or not f then return end
+
+	local ts = ""
+	if type(os) == "table" and type(os.date) == "function" then
+		local okD, d = pcall(os.date, "%H:%M:%S ")
+		if okD and type(d) == "string" then ts = d end
+	end
+
+	pcall(f.write, f, ts .. msg .. "\n")
+	pcall(f.flush, f)
+	pcall(f.close, f)
+end
+
+gscs.fileLog = fileLog
+
+local function note(msg)
+	print(msg)
+	fileLog(msg)
+end
+
+-- 应急开关：游戏目录里存在这个文件时，跳过所有治疗钩子相关代码（启动崩了也能救回来）
+local HEAL_KILL_SWITCH = "gsCombatStats_off.txt"
+local function healDisabledByFile()
+	if type(io) ~= "table" or type(io.open) ~= "function" then return false end
+	local ok, f = pcall(io.open, HEAL_KILL_SWITCH, "r")
+	if ok and f then
+		pcall(f.close, f)
+		return true
+	end
+	return false
+end
 
 ------------------------------------------------------------
 -- 伤害类型
@@ -126,28 +183,28 @@ gscs.damageKind = damageKind
 
 ------------------------------------------------------------
 -- 存储
---   累计（落盘）:  gsdmg_<slot>_<type> / gsdmg_sum_<type> / gsdmg_sm<slot>_<type>
---                  / gsdmg_tk<slot>_<kind>（承伤：1 物理 / 2 非物理） / gsdmg_ver
---   本场（内存）:  cur / curSummon / curSummonBy / curTaken
---   上一场（内存）: last / lastSummon / lastSummonBy / lastTaken
+--   键里的 <tag> 是 EEex UUID 派生值（u + 十六进制，见下），不再用头像槽位：
+--     gsdmg_<tag>_<type>      队员累计（有符号）
+--     gsdmg_sm_<tag>_<type>   召唤物按主人拆
+--     gsdmg_tk<tag>_<kind>    承伤（1 物理 / 2 非物理）
+--     gsdmg_sum_<type>        召唤物合计
+--     gsdmg_ver               schema 版本（3）
+--   累计落盘；本场 / 上一场只在内存，按 tag 索引。
 ------------------------------------------------------------
 local SLOT_COUNT = 6
-local SCHEMA = 1
+local SCHEMA = 3
+local MAX_TAG = 8
 local BATTLE_GAP = 2700       -- 90 s × 30 tick/s：无伤害超时才考虑结束
 local BATTLE_MAX_IDLE = 9000  -- 5 min：引擎一直说「还在打」时的硬上限
 local FLUSH_INTERVAL = 150    -- 5 s：累计值最多丢 5 秒
 local LOAD_JUMP = 60          -- 时间倒退超过 2 s 视为读档/新游戏
 local LONG_JUMP = 432000      -- 4 h：读档到更晚的时间也按重新载入处理
 
+gscs.SCHEMA = SCHEMA
+
 local function newRow()
 	local r = {}
 	for i = 1, TYPE_COUNT do r[i] = 0 end
-	return r
-end
-
-local function newRows()
-	local r = {}
-	for s = 0, SLOT_COUNT - 1 do r[s] = newRow() end
 	return r
 end
 
@@ -157,38 +214,43 @@ local function newKinds()
 	return r
 end
 
-local function newKindRows()
-	local r = {}
-	for s = 0, SLOT_COUNT - 1 do r[s] = newKinds() end
-	return r
-end
-
 local acc, accSummon, accSummonBy, accTaken
 local cur, curSummon, curSummonBy, curTaken
 local last, lastSummon, lastSummonBy, lastTaken
+-- 治疗：按「提供者」记（1 给队伍 / 2 其他），外加该队员实际收到的治疗量
+local accHeal, accHealRecv
+local curHeal, curHealRecv
+local lastHeal, lastHealRecv
 
-local meta = { loaded = false, seen = false, lastTick = 0, lastFlush = 0, dirty = false }
+local meta = { loaded = false, seen = false, lastTick = 0, lastFlush = 0 }
+local dirtyTags = {}
+local sumDirty = false
 local battle = { active = false, startTick = 0, lastTick = 0, lastDamageTick = 0, area = "", events = 0 }
 
 local function resetMemory()
-	acc, accSummon, accSummonBy = newRows(), newRow(), newRows()
-	cur, curSummon, curSummonBy = newRows(), newRow(), newRows()
-	last, lastSummon, lastSummonBy = newRows(), newRow(), newRows()
-	accTaken, curTaken, lastTaken = newKindRows(), newKindRows(), newKindRows()
+	acc, accSummonBy, accTaken = {}, {}, {}
+	cur, curSummonBy, curTaken = {}, {}, {}
+	last, lastSummonBy, lastTaken = {}, {}, {}
+	accHeal, accHealRecv = {}, {}
+	curHeal, curHealRecv = {}, {}
+	lastHeal, lastHealRecv = {}, {}
+	accSummon, curSummon, lastSummon = newRow(), newRow(), newRow()
+	dirtyTags = {}
+	sumDirty = false
 	meta.loaded = false
 	meta.seen = false
 	meta.lastTick = 0
-	meta.dirty = false
 	battle.active = false
 	battle.events = 0
 	battle.area = ""
 end
-resetMemory()
 
-local function keyAcc(slot, t)  return "gsdmg_" .. slot .. "_" .. t end
-local function keySum(t)        return "gsdmg_sum_" .. t end
-local function keySumBy(slot, t) return "gsdmg_sm" .. slot .. "_" .. t end
-local function keyTaken(slot, k) return "gsdmg_tk" .. slot .. "_" .. k end
+local function keyAcc(tag, t)    return "gsdmg_" .. tag .. "_" .. t end
+local function keySum(t)         return "gsdmg_sum_" .. t end
+local function keySumBy(tag, t)  return "gsdmg_sm_" .. tag .. "_" .. t end
+local function keyTaken(tag, k)  return "gsdmg_tk" .. tag .. "_" .. k end
+local function keyHeal(tag, k)   return "gsdmg_hl" .. tag .. "_" .. k end
+local function keyHealRecv(tag)  return "gsdmg_hlr" .. tag end
 
 local function safeGetInt(name)
 	local ok, v = pcall(EEex_GameState_GetGlobalInt, name)
@@ -201,8 +263,9 @@ local function safeSetInt(name, v)
 end
 
 local function loadAcc()
-	acc, accSummon, accSummonBy = newRows(), newRow(), newRows()
-	accTaken = newKindRows()
+	acc, accSummonBy, accTaken = {}, {}, {}
+	accHeal, accHealRecv = {}, {}
+	accSummon = newRow()
 
 	local ver = safeGetInt("gsdmg_ver")
 	if ver == nil then
@@ -211,46 +274,73 @@ local function loadAcc()
 		return
 	end
 	if ver ~= SCHEMA then
-		-- 首次安装 / 旧 schema：内存清零，等下一次 flush 覆盖旧键
+		-- 旧 schema（1 = 头像槽位；2 = resref，实测恒为 CHARBASE）直接弃用；
+		-- 旧键留在 GAM 里不动（没有删除接口），新键从 0 起算。
 		meta.loaded = true
-		meta.dirty = true
 		safeSetInt("gsdmg_ver", SCHEMA)
 		return
 	end
 
-	for s = 0, SLOT_COUNT - 1 do
-		for t = 1, TYPE_COUNT do
-			acc[s][t] = safeGetInt(keyAcc(s, t)) or 0
-			accSummonBy[s][t] = safeGetInt(keySumBy(s, t)) or 0
-		end
-		for k = 1, KIND_COUNT do
-			accTaken[s][k] = safeGetInt(keyTaken(s, k)) or 0
-		end
-	end
 	for t = 1, TYPE_COUNT do
 		accSummon[t] = safeGetInt(keySum(t)) or 0
 	end
-
 	meta.loaded = true
-	meta.dirty = false
+	dirtyTags = {}
+	sumDirty = false
+end
+
+-- 首次见到某个 tag 时从 GAM 读一次；之后内存为准
+local function ensureTag(tag)
+	local a = acc[tag]
+	if a then return a end
+	a = newRow()
+	acc[tag] = a
+	accSummonBy[tag], accTaken[tag] = newRow(), newKinds()
+	accHeal[tag] = newKinds()
+	accHealRecv[tag] = 0
+	if meta.loaded then
+		for t = 1, TYPE_COUNT do
+			a[t] = safeGetInt(keyAcc(tag, t)) or 0
+			accSummonBy[tag][t] = safeGetInt(keySumBy(tag, t)) or 0
+		end
+		for k = 1, KIND_COUNT do
+			accTaken[tag][k] = safeGetInt(keyTaken(tag, k)) or 0
+			accHeal[tag][k] = safeGetInt(keyHeal(tag, k)) or 0
+		end
+		accHealRecv[tag] = safeGetInt(keyHealRecv(tag)) or 0
+	end
+	return a
+end
+
+local function flushTag(tag)
+	local a = acc[tag]
+	if not a then return end
+	local by = accSummonBy[tag] or newRow()
+	local tk = accTaken[tag] or newKinds()
+	for t = 1, TYPE_COUNT do
+		safeSetInt(keyAcc(tag, t), a[t])
+		safeSetInt(keySumBy(tag, t), by[t])
+	end
+	for k = 1, KIND_COUNT do
+		safeSetInt(keyTaken(tag, k), tk[k])
+		safeSetInt(keyHeal(tag, k), (accHeal[tag] or tk)[k] or 0)
+	end
+	safeSetInt(keyHealRecv(tag), accHealRecv[tag] or 0)
+	dirtyTags[tag] = nil
 end
 
 local function flushAcc()
-	if not meta.loaded or not meta.dirty then return end
-	for s = 0, SLOT_COUNT - 1 do
-		for t = 1, TYPE_COUNT do
-			safeSetInt(keyAcc(s, t), acc[s][t])
-			safeSetInt(keySumBy(s, t), accSummonBy[s][t])
-		end
-		for k = 1, KIND_COUNT do
-			safeSetInt(keyTaken(s, k), accTaken[s][k])
-		end
+	if not meta.loaded then return end
+	for tag in pairs(dirtyTags) do
+		flushTag(tag)
 	end
-	for t = 1, TYPE_COUNT do
-		safeSetInt(keySum(t), accSummon[t])
+	if sumDirty then
+		for t = 1, TYPE_COUNT do
+			safeSetInt(keySum(t), accSummon[t])
+		end
+		sumDirty = false
 	end
 	safeSetInt("gsdmg_ver", SCHEMA)
-	meta.dirty = false
 	meta.lastFlush = meta.lastTick
 end
 
@@ -278,26 +368,6 @@ local function slotOf(sprite)
 	return -2
 end
 
--- 身份核对（F9）：槽位会随换位/离队变化，CRE resref 不会；名字只用于展示。
--- 这几个只给调试用，事件路径上不调用（每事件多一次字段读没必要）。
-local function resrefOf(sprite)
-	local ok, res = pcall(function() return sprite.m_resref:get() end)
-	if ok and type(res) == "string" then return res end
-	return "?"
-end
-
-local function displayNameOf(sprite)
-	local ok, name = pcall(EEex_Sprite_GetName, sprite)
-	if ok and type(name) == "string" then return name end
-	return "?"
-end
-
-local function uuidOf(sprite)
-	local ok, u = pcall(function() return sprite:getUUID() end)
-	if ok and type(u) == "number" then return u end
-	return nil
-end
-
 -- 引擎自己的「还在打」信号（CGameArea 字段，读不到就当 0）：
 --   m_nBattleSongCounter：CombatCounter 触发器读的那个计数（每次攻击刷新，逐渐递减）
 --   m_nEnemyCountLast / Work：引擎统计的附近敌人数（战斗音乐用）
@@ -319,27 +389,161 @@ local function engineCombatSignals()
 	return song, enemy
 end
 
+------------------------------------------------------------
+-- 身份：tag = EEex UUID
+--   为什么不用 CRE resref：2026-12-03 游戏内实测，4 个队员（含主角）的 m_resref
+--   全是 CHARBASE —— 队员精灵是从 GAM 记录 + CHARBASE 模板重建的，resref 区分不了人。
+--   EEex UUID 由 EEex 分配、随精灵 marshalled 进存档（EEex_Marshal 靠它跨读档重连召唤物），
+--   换头像位 / 换图 / 读档都不变；导出角色时会被 EEex 剥掉，所以导入的新角色会拿新 UUID。
+--   取不到 UUID 时才退到 resref（跳过 CHARBASE），再退到 x<slot>。
+------------------------------------------------------------
+local function resrefOf(sprite)
+	local ok, res = pcall(function() return sprite.m_resref:get() end)
+	if ok and type(res) == "string" then return res end
+	return ""
+end
+
+local function displayNameOf(sprite)
+	local ok, name = pcall(EEex_Sprite_GetName, sprite)
+	if ok and type(name) == "string" then return name end
+	return "?"
+end
+
+local function uuidOf(sprite)
+	local ok, u = pcall(function() return sprite:getUUID() end)
+	if ok and type(u) == "number" and u ~= 0 then return u end
+	return nil
+end
+
+local function uuidTag(sprite)
+	local uuid = uuidOf(sprite)
+	if not uuid then return nil end
+	local ok, hex = pcall(EEex_ToHex, uuid, 16)
+	if not ok or type(hex) ~= "string" then return nil end
+	hex = hex:lower():gsub("[^0-9a-f]", "")
+	if hex == "" then return nil end
+	if #hex > 8 then hex = hex:sub(-8) end
+	return "u" .. hex
+end
+
+local function baseTag(sprite)
+	local t = uuidTag(sprite)
+	if t then return t end
+
+	local res = resrefOf(sprite)
+	if res ~= "" then
+		local s = (res:lower():gsub("[^a-z0-9_]", "_")):sub(1, MAX_TAG)
+		if s ~= "" and s ~= "charbase" then return s end
+	end
+
+	local slot = slotOf(sprite)
+	if slot >= 0 then return "x" .. slot end
+	return "x"
+end
+
+-- [slot] = { slot, sprite, base, tag }；teamTags[tag] = slot（上一轮扫描结果）
+local slotInfo = {}
+local teamTags = {}
+local warnedTags = {}
+
+local function refreshTeam()
+	if type(EEex_Sprite_GetInPortrait) ~= "function" then return {} end
+
+	local infos = {}
+	for i = 0, SLOT_COUNT - 1 do
+		local sprite
+		pcall(function() sprite = EEex_Sprite_GetInPortrait(i) end)
+		if sprite then
+			infos[#infos + 1] = { slot = i, sprite = sprite, base = baseTag(sprite) }
+		end
+	end
+
+	local used = {}
+	for _, info in ipairs(infos) do
+		local tag = info.base
+		if used[tag] then
+			local suffix = "_" .. info.slot
+			tag = info.base:sub(1, MAX_TAG - #suffix) .. suffix
+			if not warnedTags[tag] then
+				warnedTags[tag] = true
+				print("[gscs] 警告：两个队员的 resref 相同（" .. info.base .. "），后来者按 " .. tag .. " 记账")
+			end
+		end
+		used[tag] = true
+		info.tag = tag
+	end
+
+	local newTeam = {}
+	for _, info in ipairs(infos) do newTeam[info.tag] = info.slot end
+	for tag in pairs(teamTags) do
+		if not newTeam[tag] then
+			-- 离队：把最后不到 5 秒的增量立刻写掉，键留在 GAM 里等回队
+			flushTag(tag)
+		end
+	end
+	teamTags = newTeam
+
+	slotInfo = {}
+	for _, info in ipairs(infos) do
+		slotInfo[info.slot] = info
+		ensureTag(info.tag)
+	end
+	return infos
+end
+
+-- 事件路径：缓存命中就用缓存；resref 变了（换人 / 重建精灵）才重扫
+local function tagForSlot(slot, sprite)
+	local info = slotInfo[slot]
+	if info and baseTag(sprite) == info.base then return info.tag end
+	refreshTeam()
+	info = slotInfo[slot]
+	if info and baseTag(sprite) == info.base then return info.tag end
+	return baseTag(sprite)
+end
+
 -- 非队员来源：看 m_lSummonedBy 是不是队员（召唤物归属）
-local function summonOwnerSlot(sprite)
-	if not sprite then return -1 end
+local function summonOwnerSprite(sprite)
+	if not sprite then return nil end
 
 	local ok, id = pcall(function() return sprite.m_lSummonedBy.m_Instance end)
-	if not ok or type(id) ~= "number" or id == 0 or id == -1 then return -1 end
+	if not ok or type(id) ~= "number" or id == 0 or id == -1 then return nil end
 
 	local ok2, owner = pcall(EEex_GameObject_Get, id)
-	if not ok2 or not owner then return -1 end
+	if not ok2 or not owner then return nil end
 
 	local ok3, isSprite = pcall(EEex_GameObject_IsSprite, owner, true)
-	if not ok3 or not isSprite then return -1 end
+	if not ok3 or not isSprite then return nil end
 
-	return slotOf(owner)
+	return owner
+end
+
+-- 会话/读档同步：伤害与治疗事件都走这里
+local function syncSession(now)
+	-- 时间倒退 = 换了一份存档 / 新游戏：此时 GAM 已经是新档的，
+	-- 把旧时间线的内存值写进去等于污染新档，所以只丢不写。
+	-- 时间前跳（长休息）= 同一档：先落盘再读回来，最多丢 5 秒。
+	if not meta.loaded or (meta.seen and (now < meta.lastTick - LOAD_JUMP or now > meta.lastTick + LONG_JUMP)) then
+		if meta.loaded and now >= meta.lastTick then flushAcc() end
+		loadAcc()
+		dirtyTags = {}
+		sumDirty = false
+		meta.lastFlush = now
+		last, lastSummonBy, lastTaken = {}, {}, {}
+		lastHeal, lastHealRecv = {}, {}
+		lastSummon = newRow()
+		battle.active = false
+	end
+	meta.seen = true
+	meta.lastTick = now
 end
 
 ------------------------------------------------------------
 -- 战斗边界
 ------------------------------------------------------------
 local function startBattle(now, area)
-	cur, curSummon, curSummonBy = newRows(), newRow(), newRows()
+	cur, curSummonBy, curTaken = {}, {}, {}
+	curHeal, curHealRecv = {}, {}
+	curSummon = newRow()
 	battle.active = true
 	battle.startTick = now
 	battle.lastTick = now
@@ -357,10 +561,13 @@ local function endBattle(promote)
 			battle.lastTick, battle.events, promote and "（记入上一场）" or "（丢弃）"))
 	end
 	if promote then
-		last, lastSummon, lastSummonBy, lastTaken = cur, curSummon, curSummonBy, curTaken
+		last, lastSummonBy, lastTaken = cur, curSummonBy, curTaken
+		lastHeal, lastHealRecv = curHeal, curHealRecv
+		lastSummon = curSummon
 	end
-	cur, curSummon, curSummonBy = newRows(), newRow(), newRows()
-	curTaken = newKindRows()
+	cur, curSummonBy, curTaken = {}, {}, {}
+	curHeal, curHealRecv = {}, {}
+	curSummon = newRow()
 	battle.active = false
 	battle.events = 0
 	flushAcc()
@@ -446,8 +653,20 @@ local function onDamageStart(effect, sourceSprite, targetSprite)
 	})
 end
 
+local function rowIn(map, tag)
+	local r = map[tag]
+	if not r then r = newRow(); map[tag] = r end
+	return r
+end
+
+local function kindsIn(map, tag)
+	local r = map[tag]
+	if not r then r = newKinds(); map[tag] = r end
+	return r
+end
+
 ------------------------------------------------------------
--- 出口：HP 差 = 实际伤害（可为负），按符号累加
+-- 出口：HP 差 = 实际伤害（可为负），按符号累加到 tag 上
 ------------------------------------------------------------
 local function onDamageDone(effect, sourceSprite, targetSprite)
 	local rec = table.remove(stack)
@@ -481,25 +700,27 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 	local now = nowTicks()
 	local area = areaResref()
 
-	-- 读档 / 新游戏：时间大幅倒退或跳过很久 → 重新读累计
-	if not meta.loaded or (meta.seen and (now < meta.lastTick - LOAD_JUMP or now > meta.lastTick + LONG_JUMP)) then
-		if meta.dirty then flushAcc() end
-		loadAcc()
-		meta.lastFlush = now
-		last, lastSummon, lastSummonBy = newRows(), newRow(), newRows()
-		lastTaken = newKindRows()
-		battle.active = false
-	end
-	meta.seen = true
-	meta.lastTick = now
+	syncSession(now)
 
 	tickBattle(now, area)
 
 	local srcSlot = rec.srcSlot
 	local dstSlot = rec.dstSlot
-	local ownerSlot = -1
-	if srcSlot < 0 and sourceSprite then
-		ownerSlot = summonOwnerSlot(sourceSprite)
+	local srcTag, ownerTag, ownerSlot = nil, nil, -1
+
+	if srcSlot >= 0 and sourceSprite then
+		srcTag = tagForSlot(srcSlot, sourceSprite)
+	elseif sourceSprite then
+		local owner = summonOwnerSprite(sourceSprite)
+		if owner then
+			ownerSlot = slotOf(owner)
+			if ownerSlot >= 0 then ownerTag = tagForSlot(ownerSlot, owner) end
+		end
+	end
+
+	local dstTag = nil
+	if dstSlot >= 0 and targetSprite then
+		dstTag = tagForSlot(dstSlot, targetSprite)
 	end
 
 	-- 只有「队员造成 / 队员召唤物造成 / 队员承受」才续战斗、才入账
@@ -514,34 +735,394 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 
 		if taken ~= 0 then
 			local idx = typeIndex(rec.typeBits)
-			if srcSlot >= 0 then
-				acc[srcSlot][idx] = acc[srcSlot][idx] + taken
-				cur[srcSlot][idx] = cur[srcSlot][idx] + taken
+			if srcTag then
+				local row = ensureTag(srcTag)
+				row[idx] = row[idx] + taken
+				local c = rowIn(cur, srcTag)
+				c[idx] = c[idx] + taken
 				counters.sessionTotal = counters.sessionTotal + taken
-				meta.dirty = true
-			elseif ownerSlot >= 0 then
+				dirtyTags[srcTag] = true
+			elseif ownerTag then
+				ensureTag(ownerTag)
 				accSummon[idx] = accSummon[idx] + taken
-				accSummonBy[ownerSlot][idx] = accSummonBy[ownerSlot][idx] + taken
+				accSummonBy[ownerTag][idx] = accSummonBy[ownerTag][idx] + taken
 				curSummon[idx] = curSummon[idx] + taken
-				curSummonBy[ownerSlot][idx] = curSummonBy[ownerSlot][idx] + taken
+				local cb = rowIn(curSummonBy, ownerTag)
+				cb[idx] = cb[idx] + taken
 				counters.sessionTotal = counters.sessionTotal + taken
-				meta.dirty = true
+				dirtyTags[ownerTag] = true
+				sumDirty = true
 			end
 		end
 
 		-- 承伤：只记队员为目标、只记正的 HP 差（负的是治疗/抗性>100%，不进这个桶）
-		if dstSlot >= 0 and taken > 0 then
+		if dstTag and taken > 0 then
+			ensureTag(dstTag)
 			local k = damageKind(rec.typeBits)
-			accTaken[dstSlot][k] = accTaken[dstSlot][k] + taken
-			curTaken[dstSlot][k] = curTaken[dstSlot][k] + taken
-			meta.dirty = true
+			accTaken[dstTag][k] = accTaken[dstTag][k] + taken
+			local tk = kindsIn(curTaken, dstTag)
+			tk[k] = tk[k] + taken
+			dirtyTags[dstTag] = true
 		end
 
 		if now - meta.lastFlush >= FLUSH_INTERVAL then
+			refreshTeam()   -- 顺带发现换人/离队，先把离队者的增量写掉
 			flushAcc()
 		end
 	end
 end
+
+------------------------------------------------------------
+-- 治疗：CGameEffectHeal::ApplyEffect（opcode 17）
+--   EEex 没有现成钩子，这里自装。写法照 EEex 自己的 *_Patch.lua 和
+--   StickLuaFunctions（M_Stick.lua）——两者都是同一个套路：
+--     ① 先 EEex_DisableCodeProtection()，打完补丁再 EEex_EnableCodeProtection()。
+--        InfinityLoader 会把 .text 设成 protected（DLL 里能查到 setSegmentProtection），
+--        不关就写不进去。EEex 每个 Patch 脚本都成对包着，这是必做动作。
+--     ② 用 EEex_HookAfterRestoreWithLabels 生成桩：它自己存原字节、拼回跳、管对齐；
+--        不要手搓 JITNear + JITAt。
+--     ③ 桩里的临时空间用 #MAKE_SHADOW_SPACE / #SHADOW_SPACE_BOTTOM 宏算，
+--        不要写死 [rsp+数字]——GenLuaCall 自己的参数槽也在同一块空间里，容易撞车。
+--     ④ 入口是函数第 1 条指令（4 条 push，共 5 字节），此时 rsp ≡ 8 mod 16，要 #STACK_MOD(8)；
+--        出口在函数体内（已 sub rsp,0x50），rsp 已对齐，不加。
+------------------------------------------------------------
+local HEAL_ENTRY_SIG = { 0x40, 0x53, 0x55, 0x56, 0x57 }   -- push rbx/rbp/rsi/rdi（函数开头 5 字节）
+local HEAL_EXIT_SIG  = { 0xC7, 0x85, 0x14, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00 }
+local HEAL_ENTRY_SIZE = 5
+local HEAL_EXIT_SIZE = 10
+local HEAL_TARGETS = {
+	-- 入口 = 函数起点（rcx = this/effect，rdx = 目标 sprite，已按 Baldur.exe 反汇编核对）
+	-- 出口 = mov dword ptr [rbp+0x114], 1（rbp = effect，rsi = sprite，所有分支都汇到这里）
+	{ name = "BG2EE 2.7.3.0", entry = 0x1401B50E0, exit = 0x1401B54C4 },
+	{ name = "BG2EE 2.6.6.0", entry = 0x1401B4ED0, exit = 0x1401B52B4 },
+}
+
+local healStack = {}
+local healCounters = { events = 0, orphan = 0, mismatch = 0, errors = 0, self = 0 }
+gscs.healCounters = healCounters
+
+local function healSigMatch(addr, sig)
+	for i = 1, #sig do
+		local ok, b = pcall(EEex_ReadU8, addr + i - 1)
+		if not ok or b ~= sig[i] then return false end
+	end
+	return true
+end
+
+local function spriteById(id)
+	if type(id) ~= "number" or id <= 0 then return nil end
+	local ok, obj = pcall(EEex_GameObject_Get, id)
+	if not ok or not obj then return nil end
+	local ok2, isSprite = pcall(EEex_GameObject_IsSprite, obj, true)
+	if not ok2 or not isSprite then return nil end
+	return obj
+end
+
+-- 提供者：队员本人 → 该队员；队员的召唤物 → 主人；其余（敌人/友军 NPC/未知）不算
+local function healProviderTag(rec)
+	local sp = spriteById(rec.srcId)
+	if not sp then return nil end
+	local slot = slotOf(sp)
+	if slot >= 0 then return tagForSlot(slot, sp) end
+	local owner = summonOwnerSprite(sp)
+	if owner then
+		local oslot = slotOf(owner)
+		if oslot >= 0 then return tagForSlot(oslot, owner) end
+	end
+	return nil
+end
+
+local function recordHeal(rec, healed, targetSprite)
+	local dstSlot = slotOf(targetSprite)
+	local dstTag = nil
+	if dstSlot >= 0 then dstTag = tagForSlot(dstSlot, targetSprite) end
+
+	local srcTag = healProviderTag(rec)
+	if not srcTag and not dstTag then return end
+
+	if srcTag then
+		-- 1 = 给队伍（受益者是队员），2 = 其他（召唤物 / 友军 / 误伤）
+		local k = (dstSlot >= 0) and 1 or 2
+		ensureTag(srcTag)
+		accHeal[srcTag][k] = accHeal[srcTag][k] + healed
+		local ch = curHeal[srcTag]
+		if not ch then ch = newKinds(); curHeal[srcTag] = ch end
+		ch[k] = ch[k] + healed
+		dirtyTags[srcTag] = true
+	end
+	if dstTag then
+		ensureTag(dstTag)
+		accHealRecv[dstTag] = accHealRecv[dstTag] + healed
+		curHealRecv[dstTag] = (curHealRecv[dstTag] or 0) + healed
+		dirtyTags[dstTag] = true
+	end
+end
+
+-- 血量上限：优先 derived（含体质/装备加成，CDerivedStatsTemplate 0x4），取不到退回 CRE 头里的 base。
+-- 用途：痊愈术这类「按上限百分比加」的效果会把 HP 加到上限之上（128 + 145 = 273），
+-- 引擎下一 tick 才夹回 145，出口那一刻读到的是瞬时值 → 必须夹一次，否则提供量会多算。
+local function maxHpOf(sprite)
+	if not sprite then return 0 end
+	local ok, v = pcall(function() return sprite.m_derivedStats.m_nMaxHitPoints end)
+	if ok and type(v) == "number" and v > 0 then return v end
+	ok, v = pcall(function() return sprite.m_baseStats.m_maxHitPointsBase end)
+	if ok and type(v) == "number" and v > 0 then return v end
+	return 0
+end
+
+function gsCombatStats_HealStart(effect, targetSprite)
+	local hp, tid, maxHp = 0, -1, 0
+	if targetSprite then
+		hp = targetSprite.m_baseStats.m_hitPoints or 0
+		tid = targetSprite.m_id or -1
+		maxHp = maxHpOf(targetSprite)
+	end
+
+	local srcId, srcType, amt = -1, 0, 0
+	if effect then
+		local v = effect.m_sourceId
+		if type(v) == "number" then srcId = v end
+		v = effect.m_sourceType
+		if type(v) == "number" then srcType = v end
+		v = effect.m_effectAmount
+		if type(v) == "number" then amt = v end
+	end
+	local res = effect and resOf(effect) or ""
+
+	healStack[#healStack + 1] = { hp = hp, tid = tid, maxHp = maxHp,
+		srcId = srcId, srcType = srcType, res = res, amt = amt }
+	-- 只装入口时没有出口来配对，这里限个长度防止无限增长
+	if #healStack > 64 then healStack = {} end
+
+	if gscs.DEBUG_HEAL then
+		local line = string.format(
+			"[gscs] HL-IN hp=%d max=%d srcId=%d srcType=%d srcRes=[%s] amtIn=%d dstSlot=%d tid=%d",
+			hp, maxHp, srcId, srcType, res, amt, slotOf(targetSprite), tid)
+		print(line)
+		fileLog(line)
+	end
+end
+
+function gsCombatStats_HealDone(targetSprite)
+	local rec = table.remove(healStack)
+	if not rec then
+		healCounters.orphan = healCounters.orphan + 1
+		if healCounters.orphan <= 3 then print("[gscs] HEAL ORPHAN 出口没有配对的入口") end
+		return
+	end
+
+	-- 配对校验：入口记的是目标 m_id，出口给的也应是同一个精灵。
+	-- 函数只有一个出口、不会漏配；这里只防「中途又嵌套了一次治疗」把栈搞乱。
+	local tid = targetSprite and targetSprite.m_id or -1
+	if rec.tid ~= -1 and tid ~= -1 and rec.tid ~= tid then
+		healCounters.mismatch = healCounters.mismatch + 1
+		if healCounters.mismatch <= 3 then
+			print(string.format("[gscs] HEAL PAIR-MISMATCH 入口 tid=%d 出口 tid=%d（丢弃）", rec.tid, tid))
+		end
+		return
+	end
+
+	local hpNow = targetSprite and targetSprite.m_baseStats.m_hitPoints or 0
+	-- 夹到上限：痊愈术按「上限的 100%」加，128 会先变成 273，下一 tick 才夹回 145，
+	-- 出口那一刻的差值虚高（多算 128）。上限读不到（=0）就不夹。
+	if rec.maxHp and rec.maxHp > 0 and hpNow > rec.maxHp then hpNow = rec.maxHp end
+	local healed = hpNow - rec.hp
+	healCounters.events = healCounters.events + 1
+
+	if gscs.DEBUG_HEAL then
+		local sp = spriteById(rec.srcId)
+		local line = string.format(
+			"[gscs] HL #%d hp=%d->%d max=%d healed=%d srcId=%d srcSlot=%d srcType=%d srcRes=[%s] amtIn=%d dstSlot=%d tid=%d",
+			healCounters.events, rec.hp, hpNow, rec.maxHp or 0, healed, rec.srcId,
+			sp and slotOf(sp) or -1, rec.srcType, rec.res, rec.amt,
+			slotOf(targetSprite), tid)
+		print(line)
+		fileLog(line)
+	end
+
+	-- srcId <= 0 = effect 根本没有来源（再生类周期自愈，实测 srcType=0/srcRes=[]/amtIn=1）。
+	-- 它既不是「谁提供的治疗」，也不该算「被谁治疗」，单独计数，只写日志。
+	if rec.srcId <= 0 then
+		if healed > 0 then healCounters.self = healCounters.self + 1 end
+		return
+	end
+
+	local now = nowTicks()
+	syncSession(now)
+
+	if gscs.HEAL_ACCOUNT and healed > 0 and targetSprite then
+		local ok, err = pcall(recordHeal, rec, healed, targetSprite)
+		if not ok then
+			healCounters.errors = healCounters.errors + 1
+			if healCounters.errors <= 3 then print("[gscs] 治疗入账出错：" .. tostring(err)) end
+		end
+		if now - meta.lastFlush >= FLUSH_INTERVAL then
+			refreshTeam()
+			flushAcc()
+		end
+	end
+end
+
+local function healAddrText(addr)
+	-- Lua 5.2 的 %X 装不下 0x1401B50E0 这种大于 2^31 的地址，交给 EEex 转
+	local ok, h = pcall(EEex_ToHex, addr, 8)
+	if ok and type(h) == "string" then return h end
+	return tostring(addr)
+end
+
+-- 打补丁前后关/开 InfinityLoader 的代码保护（EEex 的每个 *_Patch.lua 都这么包）
+local function withCodeProtection(what, fn)
+	local hasOff = type(EEex_DisableCodeProtection) == "function"
+	local hasOn = type(EEex_EnableCodeProtection) == "function"
+	if hasOff then
+		local ok, err = pcall(EEex_DisableCodeProtection)
+		if not ok then note("[gscs] " .. what .. "：关代码保护失败：" .. tostring(err)) end
+	end
+	local ok, err = pcall(fn)
+	if hasOn then pcall(EEex_EnableCodeProtection) end
+	if not ok then error(err, 0) end
+	return hasOff, hasOn
+end
+
+local function installHealEntry(addr)
+	note("[gscs] 治疗钩子：装入口桩…")
+	withCodeProtection("入口", function()
+		EEex_HookAfterRestoreWithLabels(addr, 0, HEAL_ENTRY_SIZE, HEAL_ENTRY_SIZE, {},
+			EEex_FlattenTable({
+				{[[
+					#STACK_MOD(8)
+					#MAKE_SHADOW_SPACE(80)
+					mov qword ptr ss:[rsp+#SHADOW_SPACE_BOTTOM(-8)], rax
+					mov qword ptr ss:[rsp+#SHADOW_SPACE_BOTTOM(-16)], rcx
+					mov qword ptr ss:[rsp+#SHADOW_SPACE_BOTTOM(-24)], rdx
+				]]},
+				EEex_GenLuaCall("gsCombatStats_HealStart", {
+					["args"] = {
+						function(off) return {"mov qword ptr ss:[rsp+#$(1)], rcx #ENDL", {off}}, "CGameEffect" end,
+						function(off) return {"mov qword ptr ss:[rsp+#$(1)], rdx #ENDL", {off}}, "CGameSprite" end,
+					},
+				}),
+				{[[
+					call_error:
+					mov rdx, qword ptr ss:[rsp+#SHADOW_SPACE_BOTTOM(-24)]
+					mov rcx, qword ptr ss:[rsp+#SHADOW_SPACE_BOTTOM(-16)]
+					mov rax, qword ptr ss:[rsp+#SHADOW_SPACE_BOTTOM(-8)]
+					#DESTROY_SHADOW_SPACE
+				]]},
+			}))
+	end)
+	note("[gscs] 治疗钩子：入口 ok @" .. healAddrText(addr))
+end
+
+local function installHealExit(addr)
+	note("[gscs] 治疗钩子：装出口桩…")
+	withCodeProtection("出口", function()
+		EEex_HookAfterRestoreWithLabels(addr, 0, HEAL_EXIT_SIZE, HEAL_EXIT_SIZE, {},
+			EEex_FlattenTable({
+				{[[
+					#MAKE_SHADOW_SPACE(56)
+					mov qword ptr ss:[rsp+#SHADOW_SPACE_BOTTOM(-8)], rax
+				]]},
+				EEex_GenLuaCall("gsCombatStats_HealDone", {
+					["args"] = {
+						function(off) return {"mov qword ptr ss:[rsp+#$(1)], rsi #ENDL", {off}}, "CGameSprite" end,
+					},
+				}),
+				{[[
+					call_error:
+					mov rax, qword ptr ss:[rsp+#SHADOW_SPACE_BOTTOM(-8)]
+					#DESTROY_SHADOW_SPACE
+				]]},
+			}))
+	end)
+	note("[gscs] 治疗钩子：出口 ok @" .. healAddrText(addr))
+end
+
+local function bytesHex(addr, count)
+	local out = {}
+	for i = 0, count - 1 do
+		local ok, b = pcall(EEex_ReadU8, addr + i)
+		out[#out + 1] = ok and string.format("%02X", b) or "??"
+	end
+	return table.concat(out, " ")
+end
+
+local function installHealHook()
+	if gscs.healHookActive then return end
+	if not gscs.HEAL_HOOK_EXPERIMENTAL then
+		note("[gscs] 治疗钩子：已停用（gscs.HEAL_HOOK_EXPERIMENTAL=false），要试请改回 true。")
+		return
+	end
+	if type(EEex_HookAfterRestoreWithLabels) ~= "function"
+		or type(EEex_GenLuaCall) ~= "function"
+		or type(EEex_ReadU8) ~= "function" then
+		note("[gscs] 缺少钩子 API，治疗统计未安装")
+		return
+	end
+
+	note("[gscs] 治疗钩子：代码保护开关 API="
+		.. tostring(type(EEex_DisableCodeProtection) == "function" and type(EEex_EnableCodeProtection) == "function"))
+
+	note("[gscs] 治疗钩子：JIT 自检…")
+	-- 注意：EEex_FlattenTable 只拍平一层，JITNear/JITAt 都只吃「字符串/数字」元素；
+	-- 多套一层 {{...}} 会报 "Unexpected type encountered during JIT at index N: table"。
+	local okJ, probe = pcall(EEex_JITNear, { "ret #ENDL" })
+	if not okJ or type(probe) ~= "number" then
+		note("[gscs] 治疗钩子：JIT 自检失败：" .. tostring(probe))
+		return
+	end
+	note("[gscs] 治疗钩子：JIT 自检 ok @" .. healAddrText(probe))
+
+	-- 诊断：.text 里一段 0xCC 填充（永不执行、不被 .pdata 覆盖），
+	-- 用它验证「关掉代码保护后 JITAt 到底能不能写 .text」；写不进去就到此为止。
+	if gscs.HEAL_PROBE then
+		note("[gscs] 治疗钩子：试写死区…")
+		local okP, errP = pcall(withCodeProtection, "死区", function()
+			EEex_JITAt(0x140020C30, { "jmp short " .. EEex_JITNear({ "ret #ENDL" }) })
+		end)
+		if not okP then
+			note("[gscs] 治疗钩子：死区写入失败：" .. tostring(errP))
+			return
+		end
+		note("[gscs] 治疗钩子：死区写入 ok：" .. bytesHex(0x140020C30, 8))
+	end
+
+	note("[gscs] 治疗钩子：核对字节签名…")
+	local target
+	for _, t in ipairs(HEAL_TARGETS) do
+		if healSigMatch(t.entry, HEAL_ENTRY_SIG) and healSigMatch(t.exit, HEAL_EXIT_SIG) then
+			target = t
+			break
+		end
+	end
+	if not target then
+		note("[gscs] 没找到 CGameEffectHeal::ApplyEffect 的签名（2.6 / 2.7 都不匹配），治疗统计未安装")
+		return
+	end
+
+	note("[gscs] 治疗钩子：装入口 " .. target.name .. " @" .. healAddrText(target.entry))
+	local ok1, err1 = pcall(installHealEntry, target.entry)
+	if not ok1 then
+		note("[gscs] 治疗入口钩子安装失败：" .. tostring(err1))
+		return
+	end
+
+	if gscs.HEAL_EXIT_HOOK then
+		note("[gscs] 治疗钩子：装出口 @" .. healAddrText(target.exit))
+		local ok2, err2 = pcall(installHealExit, target.exit)
+		if not ok2 then
+			note("[gscs] 治疗出口钩子安装失败：" .. tostring(err2))
+			return
+		end
+		gscs.healExitActive = true
+	end
+
+	gscs.healHookActive = true
+	note(string.format("[gscs] 治疗钩子已安装（%s），出口=%s，入账=%s",
+		target.name, tostring(gscs.healExitActive == true), tostring(gscs.HEAL_ACCOUNT)))
+end
+
+gscs.installHealHook = installHealHook
 
 ------------------------------------------------------------
 -- 打断判定：与原版 CHECK_MODE=0 等价（受伤即打断）
@@ -554,16 +1135,37 @@ end
 ------------------------------------------------------------
 -- 对外：给面板/调试用
 ------------------------------------------------------------
+function gsCombatStats_GetParty()
+	local out = {}
+	if not meta.loaded then return out end
+	local infos = refreshTeam()
+	for _, info in ipairs(infos) do
+		out[#out + 1] = {
+			slot   = info.slot,
+			tag    = info.tag,
+			resref = resrefOf(info.sprite),
+			name   = displayNameOf(info.sprite),
+			uuid   = uuidOf(info.sprite),
+		}
+	end
+	return out
+end
+
 function gsCombatStats_GetStats()
 	return {
 		acc = acc, accSummon = accSummon, accSummonBy = accSummonBy, accTaken = accTaken,
+		accHeal = accHeal, accHealRecv = accHealRecv,
 		cur = cur, curSummon = curSummon, curSummonBy = curSummonBy, curTaken = curTaken,
+		curHeal = curHeal, curHealRecv = curHealRecv,
 		last = last, lastSummon = lastSummon, lastSummonBy = lastSummonBy, lastTaken = lastTaken,
+		lastHeal = lastHeal, lastHealRecv = lastHealRecv,
 		meta = meta, battle = battle, types = TYPE_NAMES, kinds = KIND_KEYS,
+		party = gsCombatStats_GetParty(),
 	}
 end
 
 local function fmtRow(row)
+	if not row then return "-" end
 	local parts = {}
 	for t = 1, TYPE_COUNT do
 		if row[t] ~= 0 then parts[#parts + 1] = TYPE_NAMES[t] .. "=" .. row[t] end
@@ -572,23 +1174,39 @@ local function fmtRow(row)
 	return table.concat(parts, " ")
 end
 
-local function fmtRows(rows)
+local function fmtMemberRows(map, infos)
 	local out = {}
-	for s = 0, SLOT_COUNT - 1 do
-		out[#out + 1] = "slot" .. s .. ": " .. fmtRow(rows[s])
+	for _, info in ipairs(infos) do
+		out[#out + 1] = "slot" .. info.slot .. " tag=" .. info.tag .. ": " .. fmtRow(map[info.tag])
 	end
+	if #out == 0 then out[1] = "（队伍为空）" end
 	return out
 end
 
+local function fmtSummonLine(sumRow, byMap, infos)
+	local line = "召唤物合计: " .. fmtRow(sumRow)
+	for _, info in ipairs(infos) do
+		local r = fmtRow(byMap[info.tag])
+		if r ~= "-" then line = line .. " | " .. info.tag .. ": " .. r end
+	end
+	return line
+end
+
 local function fmtKindRow(row)
+	if not row then return KIND_KEYS[1] .. "=0 " .. KIND_KEYS[2] .. "=0" end
 	return KIND_KEYS[1] .. "=" .. row[1] .. " " .. KIND_KEYS[2] .. "=" .. row[2]
 end
 
-local function fmtKindRows(rows)
+local function fmtDefenseRows(infos, takenMap, healMap, recvMap)
 	local out = {}
-	for s = 0, SLOT_COUNT - 1 do
-		out[#out + 1] = "slot" .. s .. ": " .. fmtKindRow(rows[s])
+	for _, info in ipairs(infos) do
+		local hl = healMap[info.tag]
+		out[#out + 1] = string.format(
+			"slot%d tag=%s: %s | 治疗 队伍=%d 其他=%d 受到=%d",
+			info.slot, info.tag, fmtKindRow(takenMap[info.tag]),
+			hl and hl[1] or 0, hl and hl[2] or 0, recvMap[info.tag] or 0)
 	end
+	if #out == 0 then out[1] = "（队伍为空）" end
 	return out
 end
 
@@ -599,67 +1217,55 @@ function gsCombatStats_Dump()
 		return
 	end
 	pcall(function() tickBattle(nowTicks(), areaResref()) end)
+	local infos = refreshTeam()
 
 	local song, enemy = engineCombatSignals()
 	print(string.format(
-		"[gscs] === 本次会话 events=%d battles=%d sum=%d | 引擎 counter=%d enemy=%d 战斗=%s ===",
-		counters.events, counters.battles, counters.sessionTotal, song, enemy,
+		"[gscs] === 本次会话 events=%d heal=%d self=%d battles=%d sum=%d | 引擎 counter=%d enemy=%d 战斗=%s ===",
+		counters.events, healCounters.events, healCounters.self, counters.battles, counters.sessionTotal, song, enemy,
 		battle.active and "进行中" or "无"))
 
-	-- 队伍身份：用来核对「换位 / 离队重招」时哪个字段不该变。
-	-- pidx = 头像序（= 现在的记账维度），cidx = 队伍序，resref = 候选主键。
-	local members = 0
-	local okN, n = pcall(EEex_Sprite_GetNumCharacters)
-	if okN and type(n) == "number" then members = n end
+	-- 队伍身份：tag 是记账维度（EEex UUID），pidx/cidx 都会随换位变化。
 	print(string.format(
-		"[gscs] === 队伍身份 人数=%d（pidx 是头像序、cidx 是队伍序，换位/离队时这两列会变；resref 不该变）===",
-		members))
-	for i = 0, SLOT_COUNT - 1 do
-		local sprite
-		pcall(function() sprite = EEex_Sprite_GetInPortrait(i) end)
-		if sprite then
-			local cidx = -2
-			local okC, c = pcall(EEex_Sprite_GetCharacterIndex, sprite)
-			if okC and type(c) == "number" then cidx = c end
+		"[gscs] === 队伍身份 人数=%d（pidx 头像序 / cidx 队伍序会变；记账按 tag = EEex UUID）===",
+		#infos))
+	for _, info in ipairs(infos) do
+		local cidx = -2
+		local okC, c = pcall(EEex_Sprite_GetCharacterIndex, info.sprite)
+		if okC and type(c) == "number" then cidx = c end
 
-			local uuid = uuidOf(sprite)
-			local uuidText = "-"
-			if uuid then
-				local okH, hex = pcall(EEex_ToHex, uuid, 16)
-				if okH and type(hex) == "string" then
-					uuidText = hex
-				else
-					uuidText = string.format("%.0f", uuid)
-				end
+		local uuid = uuidOf(info.sprite)
+		local uuidText = "-"
+		if uuid then
+			local okH, hex = pcall(EEex_ToHex, uuid, 16)
+			if okH and type(hex) == "string" then
+				uuidText = hex
+			else
+				uuidText = string.format("%.0f", uuid)
 			end
-
-			print(string.format("[gscs] pidx=%d cidx=%d resref=[%s] name=[%s] uuid=%s",
-				i, cidx, resrefOf(sprite), displayNameOf(sprite), uuidText))
 		end
+
+		print(string.format("[gscs] pidx=%d cidx=%d resref=[%s] tag=%s name=[%s] uuid=%s",
+			info.slot, cidx, resrefOf(info.sprite), info.tag, displayNameOf(info.sprite), uuidText))
 	end
 
 	print("[gscs] === 累计（存档，含此前所有战斗）type_count=" .. TYPE_COUNT .. " ===")
-	for _, line in ipairs(fmtRows(acc)) do print("[gscs] " .. line) end
-	local summonLine = "召唤物合计: " .. fmtRow(accSummon)
-	for s = 0, SLOT_COUNT - 1 do
-		local r = fmtRow(accSummonBy[s])
-		if r ~= "-" then summonLine = summonLine .. " | slot" .. s .. ": " .. r end
-	end
-	print("[gscs] " .. summonLine)
+	for _, line in ipairs(fmtMemberRows(acc, infos)) do print("[gscs] " .. line) end
+	print("[gscs] " .. fmtSummonLine(accSummon, accSummonBy, infos))
 	print("[gscs] 承伤（phys=物理 / magic=非物理）:")
-	for _, line in ipairs(fmtKindRows(accTaken)) do print("[gscs] " .. line) end
+	for _, line in ipairs(fmtDefenseRows(infos, accTaken, accHeal, accHealRecv)) do print("[gscs] " .. line) end
 
 	print("[gscs] === 本场 tick=" .. battle.lastTick .. " events=" .. battle.events .. " ===")
-	for _, line in ipairs(fmtRows(cur)) do print("[gscs] " .. line) end
-	print("[gscs] 召唤物: " .. fmtRow(curSummon))
+	for _, line in ipairs(fmtMemberRows(cur, infos)) do print("[gscs] " .. line) end
+	print("[gscs] " .. fmtSummonLine(curSummon, curSummonBy, infos))
 	print("[gscs] 承伤:")
-	for _, line in ipairs(fmtKindRows(curTaken)) do print("[gscs] " .. line) end
+	for _, line in ipairs(fmtDefenseRows(infos, curTaken, curHeal, curHealRecv)) do print("[gscs] " .. line) end
 
 	print("[gscs] === 上一场 ===")
-	for _, line in ipairs(fmtRows(last)) do print("[gscs] " .. line) end
-	print("[gscs] 召唤物: " .. fmtRow(lastSummon))
+	for _, line in ipairs(fmtMemberRows(last, infos)) do print("[gscs] " .. line) end
+	print("[gscs] " .. fmtSummonLine(lastSummon, lastSummonBy, infos))
 	print("[gscs] 承伤:")
-	for _, line in ipairs(fmtKindRows(lastTaken)) do print("[gscs] " .. line) end
+	for _, line in ipairs(fmtDefenseRows(infos, lastTaken, lastHeal, lastHealRecv)) do print("[gscs] " .. line) end
 end
 
 ------------------------------------------------------------
@@ -717,25 +1323,47 @@ end
 if type(EEex_GameState_AddDestroyedListener) == "function" then
 	EEex_GameState_AddDestroyedListener(function()
 		resetMemory()
+		slotInfo = {}
+		teamTags = {}
 	end)
 end
 
 ------------------------------------------------------------
--- F9 打印快照
+-- F9 打印快照 / F10 手动安装治疗钩子
 ------------------------------------------------------------
 local F9 = (SDL_Keycode and SDL_Keycode.SDLK_F9) or 0x40000042
+local F10 = (SDL_Keycode and SDL_Keycode.SDLK_F10) or 0x40000043
 if type(EEex_Key_AddPressedListener) == "function" then
 	EEex_Key_AddPressedListener(function(key)
-		if key ~= F9 then return end
-		local ok, err = pcall(gsCombatStats_Dump)
-		if not ok then print("[gscs] Dump 出错：" .. tostring(err)) end
+		if key == F9 then
+			local ok, err = pcall(gsCombatStats_Dump)
+			if not ok then print("[gscs] Dump 出错：" .. tostring(err)) end
+		elseif key == F10 then
+			if healDisabledByFile() then
+				note("[gscs] 看到 " .. HEAL_KILL_SWITCH .. "：跳过治疗钩子")
+				return
+			end
+			print("[gscs] F10：安装治疗钩子…")
+			local ok, err = pcall(installHealHook)
+			if not ok then print("[gscs] 治疗钩子安装异常：" .. tostring(err)) end
+		end
 	end)
 end
 
 if type(EEex_Menu_AddAfterMainFileLoadedListener) == "function" then
 	EEex_Menu_AddAfterMainFileLoadedListener(function()
+		note("[gscs] 启动 v" .. gscs.VERSION .. "：装伤害钩子…")
 		install()
 		activateGate()
+		note(string.format("[gscs] 伤害钩子 installed=%s gate=%s | 治疗钩子 自动装=%s",
+			tostring(gscs.installed), tostring(gscs.gateActive), tostring(gscs.HEAL_HOOK)))
+		if gscs.HEAL_HOOK then
+			if healDisabledByFile() then
+				note("[gscs] 看到 " .. HEAL_KILL_SWITCH .. "：跳过治疗钩子")
+			else
+				installHealHook()
+			end
+		end
 	end)
 else
 	print("[gscs] 缺少 EEex_Menu_AddAfterMainFileLoadedListener，未安装阶段 1")

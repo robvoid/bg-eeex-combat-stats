@@ -1,8 +1,9 @@
 -- 阶段 1 冒烟测试：用桩代替 EEex 引擎侧，验证
 --   1) 队员 / 召唤物 / 未知来源的分桶与归属
 --   2) 战斗边界（同场累加、超时进上一场、换图丢弃）
---   3) 落盘（gsdmg_*）与读档重载
+--   3) 落盘（gsdmg_*，按 EEex UUID 派生的 tag）与读档重载
 --   4) 类型映射（含 pure / other / 组合取最低位）
+--   5) 换位时数字跟 UUID 走、无 UUID 时退到 resref
 -- 运行（工作区根目录）：
 --   C:\tools\lua-5.2.4_Win64_bin\lua52.exe bg-eeex-combat-stats\tests\stage1_smoke.lua
 --   C:\ProgramData\anaconda3\python.exe -X utf8 tools\luajit_run.py bg-eeex-combat-stats\tests\stage1_smoke.lua
@@ -50,7 +51,7 @@ function EEex_Sprite_GetNumCharacters() return G_members end
 function EEex_Sprite_GetInPortrait(i) return G_portraits[i] end
 function EEex_Sprite_GetCharacterIndex(sprite) return sprite.cidx or sprite.slot end
 function EEex_Sprite_GetName(sprite) return sprite.name or "?" end
-function EEex_ToHex(n, width) return string.format("0x%X", n) end
+function EEex_ToHex(n, width) return string.format("%X", n) end
 
 local G_objects = {}
 function EEex_GameObject_Get(id) return G_objects[id] end
@@ -66,12 +67,40 @@ EEex_Menu_AddAfterMainFileLoadedListener = function(fn) listeners.ui = fn end
 EEex_Key_AddPressedListener = function(fn) listeners.key = fn end
 EEex_GameState_AddDestroyedListener = function(fn) listeners.destroyed = fn end
 
-SDL_Keycode = { SDLK_F9 = 0x40000042 }
+-- 治疗钩子用到的底层 API：桩只验证「先探死区、再装入口、再装出口」
+local jitPatches = {}
+local protCalls = { off = 0, on = 0 }
+function EEex_JITNear(assemblyT) return 0x10000000 end
+function EEex_JITAt(addr, assemblyT) jitPatches[#jitPatches + 1] = addr end
+function EEex_HookAfterRestoreWithLabels(addr, restoreDelay, restoreSize, returnDelay, labelPairs, assemblyT)
+	jitPatches[#jitPatches + 1] = addr
+end
+function EEex_DisableCodeProtection() protCalls.off = protCalls.off + 1 end
+function EEex_EnableCodeProtection() protCalls.on = protCalls.on + 1 end
+function EEex_GenLuaCall(name, meta) return {} end
+function EEex_FlattenTable(t) return t end
+EEex_HookIntegrityWatchdogRegister = { RAX = 0, RCX = 1, RDX = 2, R8 = 3, R9 = 4, R10 = 5, R11 = 6 }
+
+local HEAL_MEM = {}
+local function memSet(addr, bytes)
+	for i, b in ipairs(bytes) do HEAL_MEM[addr + i - 1] = b end
+end
+function EEex_ReadU8(addr) return HEAL_MEM[addr] or 0 end
+
+-- 2.7.3.0 的入口 5 字节（push rbx/rbp/rsi/rdi）/ 出口 10 字节
+memSet(0x1401B50E0, { 0x40, 0x53, 0x55, 0x56, 0x57 })
+memSet(0x1401B54C4, { 0xC7, 0x85, 0x14, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00 })
+
+SDL_Keycode = { SDLK_F9 = 0x40000042, SDLK_F10 = 0x40000043 }
 
 ------------------------------------------------------------
 -- 载入被测脚本并触发 UI 载入回调
 ------------------------------------------------------------
 dofile(MOD_LUA)
+gsCombatStats.HEAL_HOOK = true   -- 测试里自动装一次，覆盖安装路径
+gsCombatStats.HEAL_EXIT_HOOK = true
+gsCombatStats.HEAL_HOOK_EXPERIMENTAL = true
+gsCombatStats.LOG_FILE = false   -- 桩测不要往工作区写 gsCombatStats.log
 
 assert(listeners.ui, "应注册 UI 载入回调")
 listeners.ui()
@@ -79,6 +108,17 @@ listeners.ui()
 local gs = gsCombatStats
 assert(gs.installed == true, "钩子未安装")
 assert(gs.gateActive == true, "闸门未打开")
+assert(gs.SCHEMA == 3, "schema 应为 3（按 EEex UUID 记账）")
+assert(gs.healHookActive == true, "治疗钩子未安装（签名应匹配 2.7）")
+assert(#jitPatches == 3, "应 patch 死区 + 入口 + 出口三处（测试里打开了出口开关）：" .. tostring(#jitPatches))
+assert(jitPatches[1] == 0x140020C30, "应先试写死区（0x140020C30）")
+assert(jitPatches[2] == 0x1401B50E0, "再 patch 入口（0x1401B50E0）")
+assert(jitPatches[3] == 0x1401B54C4, "再 patch 出口（0x1401B54C4）")
+assert(protCalls.off == 3 and protCalls.on == 3,
+	"每次 patch 都要成对关/开代码保护，实际 off=" .. protCalls.off .. " on=" .. protCalls.on)
+
+gs.HEAL_ACCOUNT = true   -- 测试里直接调 Lua 回调，打开入账
+gs.DEBUG_HEAL = false
 
 ------------------------------------------------------------
 -- 假对象
@@ -100,15 +140,51 @@ local function makeEffect(t)
 	}
 end
 
-local function makeSprite(slot, hp) return { slot = slot, m_baseStats = { m_hitPoints = hp } } end
+-- 队员的 m_resref 在游戏里恒为 CHARBASE，这里也照真机给同一份 resref，
+-- 身份只靠 uuid：hero0=0x11 → tag u11，heroT=0x13 → tag u13
+local G_nextObjId = 1000
+local function newObjId()
+	G_nextObjId = G_nextObjId + 1
+	return G_nextObjId
+end
 
-local function makeSummon(ownerId, hp)
-	return {
+local function makeSprite(slot, hp, resref, uuid)
+	local s = {
+		slot = slot,
+		name = resref,
+		cidx = slot,
+		m_id = newObjId(),
+		m_resref = makeRes(resref or "CHARBASE"),
+		m_baseStats = { m_hitPoints = hp },
+	}
+	if uuid then s.getUUID = function() return uuid end end
+	return s
+end
+
+local function makePortrait(slot, resref, name, uuid)
+	local s = {
+		slot = slot,
+		cidx = slot,
+		name = name,
+		m_id = newObjId(),
+		m_resref = makeRes(resref),
+	}
+	if uuid then s.getUUID = function() return uuid end end
+	return s
+end
+
+local function makeSummon(ownerId, hp, resref, uuid)
+	local s = {
 		slot = -1,
 		isSprite = true,
+		name = resref,
+		m_id = newObjId(),
+		m_resref = makeRes(resref or "pet"),
 		m_baseStats = { m_hitPoints = hp },
 		m_lSummonedBy = { m_Instance = ownerId },
 	}
+	if uuid then s.getUUID = function() return uuid end end
+	return s
 end
 
 local function hit(effect, src, dst, hpAfter, amountAfter)
@@ -116,6 +192,23 @@ local function hit(effect, src, dst, hpAfter, amountAfter)
 	dst.m_baseStats.m_hitPoints = hpAfter
 	if amountAfter then effect.m_effectAmount = amountAfter end
 	EEex_Sprite_Hook_OnDamageEffectDone(effect, src, dst)
+end
+
+-- 治疗只看 effect 的来源 id（钩子拿不到 sourceSprite），所以这里也给 effect 建桩
+local function makeHealEffect(srcId, amt, res, srcType)
+	return {
+		m_sourceId = srcId,
+		m_sourceType = srcType or 1,
+		m_effectAmount = amt or 0,
+		m_sourceRes = makeRes(res or "SPPR101"),
+	}
+end
+
+local function heal(srcId, dst, hpBefore, hpAfter, amt)
+	dst.m_baseStats.m_hitPoints = hpBefore
+	gsCombatStats_HealStart(makeHealEffect(srcId, amt), dst)
+	dst.m_baseStats.m_hitPoints = hpAfter
+	gsCombatStats_HealDone(dst)
 end
 
 local failures = {}
@@ -131,57 +224,57 @@ local function has(needle)
 end
 
 ------------------------------------------------------------
--- 1) 队员 0 打敌人：fire 30
+-- 1) 队员 0（tag=u11）打敌人：fire 30
 ------------------------------------------------------------
-local enemy1 = makeSprite(-1, 100)
-local hero0 = makeSprite(0, 100)
+local enemy1 = makeSprite(-1, 100, "enemy")
+local hero0 = makeSprite(0, 100, "CHARBASE", 0x11)
 hit(makeEffect({ flags = 8 * 65536, amt = 30 }), hero0, enemy1, 70)
 
 local function S() return gsCombatStats_GetStats() end
-expect("队员0 fire=30", S().acc[0][IDX.fire] == 30, tostring(S().acc[0][IDX.fire]))
-expect("本场 fire=30", S().cur[0][IDX.fire] == 30, tostring(S().cur[0][IDX.fire]))
+expect("u11 fire=30", S().acc["u11"][IDX.fire] == 30, tostring(S().acc["u11"][IDX.fire]))
+expect("本场 fire=30", S().cur["u11"][IDX.fire] == 30, tostring(S().cur["u11"][IDX.fire]))
 expect("战斗已开始", S().battle.active == true)
 expect("战斗事件数 1", S().battle.events == 1, tostring(S().battle.events))
-expect("队员0 无承伤", S().accTaken[0][1] == 0 and S().accTaken[0][2] == 0)
+expect("u11 无承伤", S().accTaken["u11"][1] == 0 and S().accTaken["u11"][2] == 0)
 
 ------------------------------------------------------------
--- 2) 队员 0 的召唤物打敌人：magic 12
+-- 2) u11 的召唤物打敌人：magic 12（按主人 tag 记）
 ------------------------------------------------------------
 G_ticks = 1010
-local owner0 = makeSprite(0, 100)
+local owner0 = makeSprite(0, 100, "CHARBASE", 0x11)
 owner0.isSprite = true
 G_objects[77] = owner0
-local pet = makeSummon(77, 50)
-local enemy2 = makeSprite(-1, 100)
+local pet = makeSummon(77, 50, "pet", 0x9001)
+local enemy2 = makeSprite(-1, 100, "enemy")
 hit(makeEffect({ flags = 64 * 65536, amt = 12 }), pet, enemy2, 88)
 
 expect("召唤物 magic=12", S().accSummon[IDX.magic] == 12, tostring(S().accSummon[IDX.magic]))
-expect("召唤物归属 slot0", S().accSummonBy[0][IDX.magic] == 12, tostring(S().accSummonBy[0][IDX.magic]))
-expect("队员0 magic 未变", S().acc[0][IDX.magic] == 0, tostring(S().acc[0][IDX.magic]))
+expect("召唤物归属 u11", S().accSummonBy["u11"][IDX.magic] == 12, tostring(S().accSummonBy["u11"][IDX.magic]))
+expect("u11 magic 未变", S().acc["u11"][IDX.magic] == 0, tostring(S().acc["u11"][IDX.magic]))
 
 ------------------------------------------------------------
--- 3) 敌人打队员 2：只续战斗，不入队员输出
+-- 3) 敌人打队员 2（tag=u12）：只续战斗，不入队员输出
 ------------------------------------------------------------
 G_ticks = 1020
-local hero2 = makeSprite(2, 80)
-local enemy3 = makeSprite(-1, 100)
+local hero2 = makeSprite(2, 80, "CHARBASE", 0x12)
+local enemy3 = makeSprite(-1, 100, "enemy")
 hit(makeEffect({ flags = 0, amt = 5 }), enemy3, hero2, 75)
 
-expect("队员2 无输出", S().acc[2][IDX.crushing] == 0, tostring(S().acc[2][IDX.crushing]))
+expect("u12 无输出", (S().acc["u12"][IDX.crushing] or 0) == 0, tostring(S().acc["u12"][IDX.crushing]))
 expect("战斗事件数 3", S().battle.events == 3, tostring(S().battle.events))
-expect("队员2 承伤 phys=5", S().accTaken[2][1] == 5, tostring(S().accTaken[2][1]))
-expect("队员2 承伤 magic=0", S().accTaken[2][2] == 0, tostring(S().accTaken[2][2]))
+expect("u12 承伤 phys=5", S().accTaken["u12"][1] == 5, tostring(S().accTaken["u12"][1]))
+expect("u12 承伤 magic=0", S().accTaken["u12"][2] == 0, tostring(S().accTaken["u12"][2]))
 
 ------------------------------------------------------------
 -- 4) 无伤害超过 90 s，且引擎没有「还在打」信号：本场进上一场，再开新场
 ------------------------------------------------------------
 G_ticks = 4000   -- 距上次事件 2980 tick > 2700（90 s）
-local enemy4 = makeSprite(-1, 100)
+local enemy4 = makeSprite(-1, 100, "enemy")
 hit(makeEffect({ flags = 8 * 65536, amt = 11 }), hero0, enemy4, 89)
 
-expect("累计累加 41", S().acc[0][IDX.fire] == 41, tostring(S().acc[0][IDX.fire]))
-expect("上一场 fire=30", S().last[0][IDX.fire] == 30, tostring(S().last[0][IDX.fire]))
-expect("本场重新计数 11", S().cur[0][IDX.fire] == 11, tostring(S().cur[0][IDX.fire]))
+expect("累计累加 41", S().acc["u11"][IDX.fire] == 41, tostring(S().acc["u11"][IDX.fire]))
+expect("上一场 fire=30", S().last["u11"][IDX.fire] == 30, tostring(S().last["u11"][IDX.fire]))
+expect("本场重新计数 11", S().cur["u11"][IDX.fire] == 11, tostring(S().cur["u11"][IDX.fire]))
 expect("战斗计数 >= 2", gs.counters.battles >= 2, tostring(gs.counters.battles))
 
 ------------------------------------------------------------
@@ -189,79 +282,82 @@ expect("战斗计数 >= 2", gs.counters.battles >= 2, tostring(gs.counters.battl
 ------------------------------------------------------------
 G_ticks = 4010
 G_area = "AR0002"
-local enemy5 = makeSprite(-1, 100)
+local enemy5 = makeSprite(-1, 100, "enemy")
 hit(makeEffect({ flags = 8 * 65536, amt = 7 }), hero0, enemy5, 93)
 
-expect("换图后上一场仍是 30", S().last[0][IDX.fire] == 30, tostring(S().last[0][IDX.fire]))
-expect("换图后本场只有 7", S().cur[0][IDX.fire] == 7, tostring(S().cur[0][IDX.fire]))
-expect("累计 48", S().acc[0][IDX.fire] == 48, tostring(S().acc[0][IDX.fire]))
+expect("换图后上一场仍是 30", S().last["u11"][IDX.fire] == 30, tostring(S().last["u11"][IDX.fire]))
+expect("换图后本场只有 7", S().cur["u11"][IDX.fire] == 7, tostring(S().cur["u11"][IDX.fire]))
+expect("累计 48", S().acc["u11"][IDX.fire] == 48, tostring(S().acc["u11"][IDX.fire]))
 
 ------------------------------------------------------------
 -- 6) 落盘 + 读档重载（时间倒退）
 ------------------------------------------------------------
 G_ticks = 4500
-local enemy6 = makeSprite(-1, 100)
+local enemy6 = makeSprite(-1, 100, "enemy")
 hit(makeEffect({ flags = 8 * 65536, amt = 3 }), hero0, enemy6, 97)
-expect("落盘键存在", GLOBALS["gsdmg_0_" .. IDX.fire] == 51, tostring(GLOBALS["gsdmg_0_" .. IDX.fire]))
+expect("累计键存在", GLOBALS["gsdmg_u11_" .. IDX.fire] == 51, tostring(GLOBALS["gsdmg_u11_" .. IDX.fire]))
+expect("召唤物按主人落盘", GLOBALS["gsdmg_sm_u11_" .. IDX.magic] == 12, tostring(GLOBALS["gsdmg_sm_u11_" .. IDX.magic]))
+expect("召唤物合计落盘", GLOBALS["gsdmg_sum_" .. IDX.magic] == 12, tostring(GLOBALS["gsdmg_sum_" .. IDX.magic]))
+expect("schema 落盘为 3", GLOBALS["gsdmg_ver"] == 3, tostring(GLOBALS["gsdmg_ver"]))
 
 ------------------------------------------------------------
 -- 6b) 无伤害超过 90 s，但引擎战斗计数 > 0：续场，不切
 ------------------------------------------------------------
 G_ticks = 7500
 G_song = 1
-local enemy6b = makeSprite(-1, 100)
+local enemy6b = makeSprite(-1, 100, "enemy")
 hit(makeEffect({ flags = 8 * 65536, amt = 4 }), hero0, enemy6b, 96)
-expect("续场后上一场仍是 30", S().last[0][IDX.fire] == 30, tostring(S().last[0][IDX.fire]))
-expect("续场后本场累加到 14", S().cur[0][IDX.fire] == 14, tostring(S().cur[0][IDX.fire]))
+expect("续场后上一场仍是 30", S().last["u11"][IDX.fire] == 30, tostring(S().last["u11"][IDX.fire]))
+expect("续场后本场累加到 14", S().cur["u11"][IDX.fire] == 14, tostring(S().cur["u11"][IDX.fire]))
 
 ------------------------------------------------------------
 -- 6c) 计数归零后再超时：这时才切场
 ------------------------------------------------------------
 G_ticks = 10600
 G_song = 0
-local enemy6c = makeSprite(-1, 100)
+local enemy6c = makeSprite(-1, 100, "enemy")
 hit(makeEffect({ flags = 8 * 65536, amt = 6 }), hero0, enemy6c, 94)
-expect("切场后上一场 14", S().last[0][IDX.fire] == 14, tostring(S().last[0][IDX.fire]))
-expect("切场后本场 6", S().cur[0][IDX.fire] == 6, tostring(S().cur[0][IDX.fire]))
-expect("累计 61", S().acc[0][IDX.fire] == 61, tostring(S().acc[0][IDX.fire]))
+expect("切场后上一场 14", S().last["u11"][IDX.fire] == 14, tostring(S().last["u11"][IDX.fire]))
+expect("切场后本场 6", S().cur["u11"][IDX.fire] == 6, tostring(S().cur["u11"][IDX.fire]))
+expect("累计 61", S().acc["u11"][IDX.fire] == 61, tostring(S().acc["u11"][IDX.fire]))
 
-GLOBALS["gsdmg_0_" .. IDX.fire] = 999   -- 模拟“另一份存档”的累计
+GLOBALS["gsdmg_u11_" .. IDX.fire] = 999   -- 模拟“另一份存档”的累计
 G_ticks = 0                              -- 时间倒退 → 读档
-local enemy7 = makeSprite(-1, 100)
+local enemy7 = makeSprite(-1, 100, "enemy")
 hit(makeEffect({ flags = 8 * 65536, amt = 1 }), hero0, enemy7, 99)
-expect("读档后从 GAM 重载", S().acc[0][IDX.fire] == 1000, tostring(S().acc[0][IDX.fire]))
-expect("读档清空上一场", S().last[0][IDX.fire] == 0, tostring(S().last[0][IDX.fire]))
+expect("读档后从 GAM 重载", S().acc["u11"][IDX.fire] == 1000, tostring(S().acc["u11"][IDX.fire]))
+expect("读档清空上一场", S().last["u11"] == nil, tostring(S().last["u11"]))
 
 ------------------------------------------------------------
 -- 7) 类型映射：pure / other / 组合取最低位
 ------------------------------------------------------------
 G_ticks = 10
-local e8 = makeSprite(-1, 100)
+local e8 = makeSprite(-1, 100, "enemy")
 hit(makeEffect({ flags = 0xFFFF * 65536, amt = 4 }), hero0, e8, 96)
-expect("pure=4", S().acc[0][IDX.pure] == 4, tostring(S().acc[0][IDX.pure]))
+expect("pure=4", S().acc["u11"][IDX.pure] == 4, tostring(S().acc["u11"][IDX.pure]))
 
 G_ticks = 20
-local e9 = makeSprite(-1, 100)
+local e9 = makeSprite(-1, 100, "enemy")
 hit(makeEffect({ flags = 0x1000 * 65536, amt = 2 }), hero0, e9, 98)
-expect("other=2", S().acc[0][IDX.other] == 2, tostring(S().acc[0][IDX.other]))
+expect("other=2", S().acc["u11"][IDX.other] == 2, tostring(S().acc["u11"][IDX.other]))
 
 G_ticks = 30
-local e10 = makeSprite(-1, 100)
+local e10 = makeSprite(-1, 100, "enemy")
 hit(makeEffect({ flags = (8 + 16) * 65536, amt = 6 }), hero0, e10, 94)
-expect("组合按 fire 归档", S().acc[0][IDX.fire] == 1006, tostring(S().acc[0][IDX.fire]))
+expect("组合按 fire 归档", S().acc["u11"][IDX.fire] == 1006, tostring(S().acc["u11"][IDX.fire]))
 
 G_ticks = 200
-local e11 = makeSprite(-1, 100)
+local e11 = makeSprite(-1, 100, "enemy")
 hit(makeEffect({ flags = 8 * 65536, amt = 5 }), hero0, e11, 95)
-expect("再次落盘", GLOBALS["gsdmg_0_" .. IDX.fire] == 1011, tostring(GLOBALS["gsdmg_0_" .. IDX.fire]))
-expect("pure 落盘", GLOBALS["gsdmg_0_" .. IDX.pure] == 4, tostring(GLOBALS["gsdmg_0_" .. IDX.pure]))
+expect("再次落盘", GLOBALS["gsdmg_u11_" .. IDX.fire] == 1011, tostring(GLOBALS["gsdmg_u11_" .. IDX.fire]))
+expect("pure 落盘", GLOBALS["gsdmg_u11_" .. IDX.pure] == 4, tostring(GLOBALS["gsdmg_u11_" .. IDX.pure]))
 
 ------------------------------------------------------------
 -- 7b) 承伤：只分物理 / 非物理，且只记队员为目标
 ------------------------------------------------------------
 G_ticks = 250
-local heroT = makeSprite(4, 100)
-local foe = makeSprite(-1, 100)
+local heroT = makeSprite(4, 100, "CHARBASE", 0x13)
+local foe = makeSprite(-1, 100, "enemy")
 
 hit(makeEffect({ flags = 0, amt = 7 }), foe, heroT, 93)                  -- crushing → 物理
 hit(makeEffect({ flags = 256 * 65536, amt = 5 }), foe, heroT, 88)        -- slashing → 物理
@@ -269,16 +365,16 @@ hit(makeEffect({ flags = 8 * 65536, amt = 4 }), foe, heroT, 84)          -- fire
 hit(makeEffect({ flags = 0xFFFF * 65536, amt = 3 }), foe, heroT, 81)     -- pure → 非物理
 hit(makeEffect({ flags = (16 + 8) * 65536, amt = 2 }), foe, heroT, 79)   -- piercing+fire 混合 → 非物理
 
-expect("承伤 phys=12", S().accTaken[4][1] == 12, tostring(S().accTaken[4][1]))
-expect("承伤 magic=9", S().accTaken[4][2] == 9, tostring(S().accTaken[4][2]))
-expect("承伤本场同步", S().curTaken[4][1] == 12 and S().curTaken[4][2] == 9)
+expect("承伤 phys=12", S().accTaken["u13"][1] == 12, tostring(S().accTaken["u13"][1]))
+expect("承伤 magic=9", S().accTaken["u13"][2] == 9, tostring(S().accTaken["u13"][2]))
+expect("承伤本场同步", S().curTaken["u13"][1] == 12 and S().curTaken["u13"][2] == 9)
 
 G_ticks = 400   -- 距上次落盘 > FLUSH_INTERVAL，顺手验证 tk 键
 hit(makeEffect({ flags = 8 * 65536, amt = 1 }), foe, heroT, 90)          -- 负伤害（治疗）→ 不计
-expect("负伤害不计入承伤", S().accTaken[4][2] == 9, tostring(S().accTaken[4][2]))
-expect("承伤落盘 phys", GLOBALS["gsdmg_tk4_1"] == 12, tostring(GLOBALS["gsdmg_tk4_1"]))
-expect("承伤落盘 magic", GLOBALS["gsdmg_tk4_2"] == 9, tostring(GLOBALS["gsdmg_tk4_2"]))
-expect("敌人挨打不算承伤", S().accTaken[0][1] == 0 and S().accTaken[0][2] == 0)
+expect("负伤害不计入承伤", S().accTaken["u13"][2] == 9, tostring(S().accTaken["u13"][2]))
+expect("承伤落盘 phys", GLOBALS["gsdmg_tku13_1"] == 12, tostring(GLOBALS["gsdmg_tku13_1"]))
+expect("承伤落盘 magic", GLOBALS["gsdmg_tku13_2"] == 9, tostring(GLOBALS["gsdmg_tku13_2"]))
+expect("敌人挨打不算承伤", S().accTaken["u11"][1] == 0 and S().accTaken["u11"][2] == 0)
 
 ------------------------------------------------------------
 -- 8) 会话销毁：内存清零，下次事件从 GAM 重载
@@ -288,38 +384,126 @@ listeners.destroyed()
 expect("销毁后 loaded 复位", S().meta.loaded == false)
 
 G_ticks = 210
-local e12 = makeSprite(-1, 100)
+local e12 = makeSprite(-1, 100, "enemy")
 hit(makeEffect({ flags = 8 * 65536, amt = 2 }), hero0, e12, 98)
-expect("重载后 1013", S().acc[0][IDX.fire] == 1013, tostring(S().acc[0][IDX.fire]))
+expect("重载后 1013", S().acc["u11"][IDX.fire] == 1013, tostring(S().acc["u11"][IDX.fire]))
 
 ------------------------------------------------------------
--- 9) F9 快照
+-- 8b) 换位：u11 与 u13 交换头像位，数字必须跟着 uuid 走
+------------------------------------------------------------
+local swapHero0 = makeSprite(1, 100, "CHARBASE", 0x11)
+local swapHeroT = makeSprite(0, 100, "CHARBASE", 0x13)
+G_portraits = { [0] = swapHeroT, [1] = swapHero0 }
+G_members = 2
+
+G_ticks = 220
+local enemySwap = makeSprite(-1, 100, "enemy")
+hit(makeEffect({ flags = 8 * 65536, amt = 10 }), swapHero0, enemySwap, 90)
+expect("换位后 u11 继续累加", S().acc["u11"][IDX.fire] == 1023, tostring(S().acc["u11"][IDX.fire]))
+expect("换位后 u13 未被计入输出", S().acc["u13"][IDX.fire] == 0, tostring(S().acc["u13"][IDX.fire]))
+
+------------------------------------------------------------
+-- 8c) 没有 UUID 时退回 resref；同 resref 克隆加 _<slot> 后缀，不并成一行
+------------------------------------------------------------
+local twin0 = makeSprite(0, 100, "twin")
+local twin1 = makeSprite(1, 100, "twin")
+G_portraits = { [0] = twin0, [1] = twin1 }
+G_members = 2
+
+G_ticks = 230
+local enemyTwin = makeSprite(-1, 100, "enemy")
+hit(makeEffect({ flags = 8 * 65536, amt = 3 }), twin1, enemyTwin, 97)
+expect("克隆后者按 twin_1 记账", S().acc["twin_1"][IDX.fire] == 3, tostring(S().acc["twin_1"][IDX.fire]))
+expect("克隆前者仍为 0", S().acc["twin"][IDX.fire] == 0, tostring(S().acc["twin"][IDX.fire]))
+expect("克隆警告已打印", has("两个队员的 resref 相同"))
+
+------------------------------------------------------------
+-- 9) 治疗：提供者两桶 + 被治疗
+------------------------------------------------------------
+G_ticks = 240
+local healTarget = makeSprite(3, 100, "CHARBASE", 0x15)
+G_objects[555] = hero0                      -- 提供者 = u11
+G_objects[556] = foe                        -- 敌人（非队员、非召唤物）
+G_objects[557] = hero2                      -- 另一个队员提供者
+
+heal(555, heroT, 40, 60, 20)                -- u11 治队员 u13：+20 → 给队伍
+expect("治疗 给队伍 20", S().accHeal["u11"][1] == 20, tostring(S().accHeal["u11"][1]))
+expect("被治疗 u13 20", S().accHealRecv["u13"] == 20, tostring(S().accHealRecv["u13"]))
+
+heal(555, pet, 30, 40, 10)                  -- u11 治召唤物：+10 → 其他
+expect("治疗 其他 10", S().accHeal["u11"][2] == 10, tostring(S().accHeal["u11"][2]))
+expect("召唤物被治疗不计入队员", S().accHealRecv["u11"] == 0, tostring(S().accHealRecv["u11"]))
+
+heal(556, hero2, 45, 50, 5)                 -- 敌人治队员：不记提供者，只记被治疗
+expect("敌人治疗不记提供者", S().accHeal["u11"][1] == 20 and S().accHeal["u11"][2] == 10)
+expect("队员 u12 被治疗 5", S().accHealRecv["u12"] == 5, tostring(S().accHealRecv["u12"]))
+
+heal(557, healTarget, 100, 100, 30)         -- 满血再治疗：有效治疗为 0
+expect("过量治疗不计", (S().accHeal["u12"] or { 0, 0 })[1] == 0)
+
+heal(555, heroT, 60, 70, 20)                -- 再治 +10（定义值 20，有效只有 10）
+expect("有效治疗只算 HP 实涨", S().accHeal["u11"][1] == 30, tostring(S().accHeal["u11"][1]))
+
+G_ticks = 500                               -- 触发落盘
+heal(555, heroT, 70, 75, 20)
+expect("治疗落盘 给队伍", GLOBALS["gsdmg_hlu11_1"] == 35, tostring(GLOBALS["gsdmg_hlu11_1"]))
+expect("治疗落盘 其他", GLOBALS["gsdmg_hlu11_2"] == 10, tostring(GLOBALS["gsdmg_hlu11_2"]))
+expect("被治疗落盘", GLOBALS["gsdmg_hlru13"] == 35, tostring(GLOBALS["gsdmg_hlru13"]))
+
+-- 无来源的再生类自愈（srcId=-1）：两个桶都不记，只计 self
+local recvBefore = S().accHealRecv["u12"] or 0
+heal(-1, hero2, 50, 60, 1)
+expect("无来源治疗不计被治疗", (S().accHealRecv["u12"] or 0) == recvBefore, tostring(S().accHealRecv["u12"]))
+expect("无来源治疗单独计数", gs.healCounters.self == 1, tostring(gs.healCounters.self))
+expect("无来源治疗不计提供", S().accHeal["u11"][2] == 10, tostring(S().accHeal["u11"][2]))
+
+-- 配对校验：入口的目标和出口的目标不是同一个精灵时丢弃，不污染账目
+local eventsBefore = gs.healCounters.events
+gsCombatStats_HealStart(makeHealEffect(555, 10), heroT)
+gsCombatStats_HealDone(hero2)
+expect("配对不一致会计数", gs.healCounters.mismatch == 1, tostring(gs.healCounters.mismatch))
+expect("配对不一致不产生事件", gs.healCounters.events == eventsBefore, tostring(gs.healCounters.events))
+expect("配对不一致不记账", S().accHeal["u11"][1] == 35, tostring(S().accHeal["u11"][1]))
+
+-- 超过上限的瞬时 HP 要夹住：痊愈术按「上限 100%」加，128 + 145 = 273，实际只该算 17
+local clampTarget = makeSprite(0, 128, "CHARBASE", 0x31)
+clampTarget.m_derivedStats = { m_nMaxHitPoints = 145 }
+G_objects[558] = hero2                       -- 提供者 u12，避免动 u11 的数字
+heal(558, clampTarget, 128, 273, 100)
+expect("超过上限按上限夹住", S().accHeal["u12"][1] == 17, tostring(S().accHeal["u12"][1]))
+expect("被治疗也按上限夹", S().accHealRecv["u31"] == 17, tostring(S().accHealRecv["u31"]))
+
+------------------------------------------------------------
+-- 10) F9 快照
 ------------------------------------------------------------
 output = {}
-G_members = 2
 G_portraits = {
-	[0] = { slot = 0, cidx = 0, name = "贾希拉",
-		m_resref = makeRes("jaheira"), getUUID = function() return 0xABCDEF end },
-	[1] = { slot = 1, cidx = 1, name = "明斯克",
-		m_resref = makeRes("minsc"), getUUID = function() return 0x123456 end },
+	[0] = makePortrait(0, "CHARBASE", "贾希拉", 0x11),
+	[1] = makePortrait(1, "CHARBASE", "明斯克", 0x13),
+	[4] = makePortrait(4, "CHARBASE", "老队友", 0x14),
 }
+G_members = 3
 listeners.key(0x40000042)
 expect("快照标题", has("累计（存档"))
 expect("快照含会话行", has("本次会话"))
 expect("快照含 pure", has("pure=4"))
 expect("快照含召唤物", has("召唤物合计"))
-expect("快照含队伍人数", has("队伍身份 人数=2"))
-expect("快照含第一人 resref", has("resref=[jaheira]"))
+expect("快照含队伍人数", has("队伍身份 人数=3"))
+expect("快照含第一人 tag", has("resref=[CHARBASE] tag=u11"))
 expect("快照含第一人名字", has("name=[贾希拉]"))
-expect("快照含 uuid", has("uuid=0xABCDEF"))
-expect("快照含队伍序", has("pidx=1 cidx=1 resref=[minsc]"))
+expect("快照含 uuid", has("uuid=11"))
+expect("快照含第二人", has("pidx=1 cidx=1 resref=[CHARBASE] tag=u13"))
+expect("快照含累计行", has("slot0 tag=u11: fire=1023"))
 expect("快照含承伤标题", has("承伤（phys=物理"))
-expect("快照含承伤数值", has("slot4: phys=12 magic=9"))
+expect("快照含承伤数值", has("slot1 tag=u13: phys=12 magic=9"))
+expect("快照含治疗提供", has("slot0 tag=u11: phys=0 magic=0 | 治疗 队伍=35 其他=10 受到=0"))
+expect("快照含被治疗", has("slot1 tag=u13: phys=12 magic=9 | 治疗 队伍=0 其他=0 受到=35"))
+expect("快照含会话治疗数", has("heal="))
 G_portraits = {}
 G_members = 0
 
 ------------------------------------------------------------
--- 10) 没有会话（主菜单/未进游戏）时 F9 不炸、不污染 loaded
+-- 11) 没有会话（主菜单/未进游戏）时 F9 不炸、不污染 loaded
 ------------------------------------------------------------
 listeners.destroyed()
 G_fail = true
