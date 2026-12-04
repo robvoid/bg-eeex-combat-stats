@@ -5,7 +5,7 @@
 --   4) 闸门函数名的拼装
 -- 运行（工作区根目录）：
 --   C:\tools\lua-5.2.4_Win64_bin\lua52.exe bg-eeex-combat-stats\tests\stage0_smoke.lua
---   C:\ProgramData\anaconda3\python.exe -X utf8 tools\luajit_run.py bg-eeex-combat-stats\tests\stage0_smoke.lua
+--   dotnet run --project scripts\luajit-host --no-build -v q -- bg-eeex-combat-stats\tests\stage0_smoke.lua
 
 local MOD_LUA = "bg-eeex-combat-stats/gsCombatStats/lua/M_GSCS.lua"
 

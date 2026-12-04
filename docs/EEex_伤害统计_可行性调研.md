@@ -18,9 +18,9 @@
 | 问题 | 结论 |
 |---|---|
 | 能不能拿到「谁对谁造成多少伤害」 | 能。钩子在 `ApplyEffect` 入口/出口，参数是 `effect / sourceSprite / targetSprite` |
-| 按「谁」记账用什么字段 | **CRE resref**（`sprite.m_resref`）。不要用头像槽位（换位/离队会错）、也不要用名字 strref（队员是 `0xFFFFFFFF`）；见 2.3.1 |
+| 按「谁」记账用什么字段 | **EEex UUID**（`sprite:getUUID()` → `u` + 后 8 位十六进制 tag）。槽位会错、`m_resref` 队员实测恒为 `CHARBASE`、名字 strref 队员恒为 `0xFFFFFFFF`，都不能用；见 2.3.1 |
 | 能不能按伤害类型分 | 能。类型在 `Parameter 2`（EEex 字段名 `m_dWFlags`）高 16 位 |
-| 承伤能不能按类型拆 | 能（`typeBits` 在同一条钩子里），但只做**物理 / 非物理**两桶省存档字段，见 2.2.1 |
+| 承伤能不能按类型拆 | 能（`typeBits` 在同一条钩子里），但只做**物理 / 非物理**两桶省存档字段；另记**召唤物承伤总数**（归主人），见 2.2.1 |
 | 治疗能不能统计 | **只能按「提供者」另做**：治疗是 opcode 17、EEex 没有钩子，要自装 `CGameEffectHeal::ApplyEffect`；每人 2 桶（给队伍/其他）+ 1 个被治疗总量，见 2.2.2 |
 | 能不能在伤害生效前改数值 | 能，**只能在入口钩子**（`-StartingCalculations`，2.6 `0x1401AD03A` / 2.7 `0x1401AD24A`）改；出口已是事后 |
 | 百分比伤害能不能识别 | 能。模式在同一个字段的低 16 位（`type & 0xFFFF`），格式 `DAMAGES.IDS<<16 | mode` |
@@ -48,7 +48,7 @@ EEex 为 **v1.3.1**（包里同时带 `loader/v2.6.6.0` 与 `loader/v2.7.3.0`）
 | 两个伤害钩子的模式字节 | 有 | 有，`.text` 全段各唯一命中一处 | 否，按模式装钩子 |
 | `CGameEffectDamage::ApplyEffect` 入口 | `0x1401ACF40` | `0x1401AD150` | 只影响读反汇编 |
 | 入口钩子点（StartingCalculations） | `0x1401AD03A` | `0x1401AD24A` | 否 |
-| 出口钩子点（OnDone） | 未逐一记录 | `0x1401AD391` | 否 |
+| 出口钩子点（OnDone） | `0x1401AD181` | `0x1401AD391` | 否 |
 | EFF 字段偏移（0x1C/0x20/0x38/0x3C/0x5C/0x90/0x94/0x9C） | 见 1.4 | 逐条命中，同左（见 0.1.1） | 否，Lua 用命名字段 |
 | 模式 0/1/2/3 语义 | 见 1.5 | 指令形状与常量逐条一致（见 1.5） | 否 |
 | `m_baseStats.m_hitPoints` / 最大 HP / 幸运修正 | `0x57C` / `0x1DCC` / `0x1E0A` | 同左 | 否，Lua 用命名字段 |
@@ -306,14 +306,17 @@ effect 是 userdata，字段可直接赋值（`EEex_WriteUserDataArgs` 内部就
 acc[member][type]     队员累计（落盘）      按身份键，不是槽位（见 2.3.1）× 15 类
 accSummon[type]       召唤物累计（落盘）    15 个整数（可选再按主人拆：accSummonBy[member][type]）
 accTaken[member][kind] 队员承伤（落盘）     kind = 1 物理 / 2 非物理（见 2.2.1）
+accTakenSummon[member] 召唤物承伤（落盘）   单个总数，不分类型，记在主人名下（见 2.2.1）
 accHeal[member][kind]  队员提供的治疗（落盘）kind = 1 给队伍 / 2 其他（见 2.2.2）
 accHealRecv[member]    队员被治疗总量（落盘）
 cur[member][type]     本场战斗（内存）
 curTaken[member][kind] 本场承伤（内存）
+curTakenSummon[member] 本场召唤物承伤（内存）
 curHeal[member][kind]  本场提供的治疗（内存）
 curHealRecv[member]    本场被治疗（内存）
 last[member][type]    上一场战斗（内存）
 lastTaken[member][kind] 上一场承伤（内存）
+lastTakenSummon[member] 上一场召唤物承伤（内存）
 lastHeal[member][kind] 上一场提供的治疗（内存）
 lastHealRecv[member]   上一场被治疗（内存）
 meta                   本场开始 tick / 最后事件 tick / 最后区域 resref / schema 版本
@@ -348,7 +351,7 @@ meta                   本场开始 tick / 最后事件 tick / 最后区域 resr
 - 兵种/类型表在 Lua 里固化（14 个字符串常量），不要每帧查 tlk。
 - 召唤物**单独成栏**，不并进队员：面板同时给「队员合计 / 召唤物合计 / 队伍总计」，
   这样法系靠宠物的build 和纯近战 build 都看得出来。要不要再按主人拆，见 2.3。
-- 承伤见 2.2.1：`accTaken[member][kind]`，只两桶（物理 / 非物理）。
+- 承伤见 2.2.1：`accTaken[member][kind]` 两桶（物理 / 非物理）+ `accTakenSummon[member]`（召唤物总数）。
 
 ### 2.2 口径（必须一开始定死，否则数字对不上）
 
@@ -378,7 +381,10 @@ meta                   本场开始 tick / 最后事件 tick / 最后区域 resr
 - 只记**队员为目标**且 `taken > 0`：负伤害（抗性 >100%，或个别 mod 用负 opcode 12 治疗）不进这个桶。
 - 被 Stoneskin/Mirror Image/免疫吃掉的部分不进钩子，与输出口径一致（只算实际掉的血）。
 - 没打中就没有 opcode 12 效果，自然不计，不需要额外判命中。
-- 召唤物承伤暂不统计；要做也是同样两个桶、按主人归。
+- **召唤物承伤**单独记一个**总数**（不分类型、不分物理/非物理），归到**主人**名下：
+  `m_lSummonedBy` 解析出主人且主人在队才算；敌方召唤物、主人已离队都不计。
+  只记 `taken > 0`，同样排除 Stoneskin 吸收与负伤害。理由：宠物是「资源」，玩家关心的是
+  「我的宠物一共掉了多少血」，再按物理/法术拆没有决策价值；单个数还能让存档少 2 个键/人。
 
 > 为什么不顺便记「治疗」：原版治疗走 opcode 17（`CGameEffectHeal::ApplyEffect`），
 > 不经过伤害钩子。做法见 2.2.2。
@@ -484,7 +490,15 @@ gsdmg_hlr<slot>     被治疗
   `GenLuaCall` 自己的参数槽（`luaCallArgsTop + i*8`）和手写的保存槽在同一块 shadow space 里，
   2 个参数时参数槽落在 +64/+72，手写的「保存 rcx/rdx」若也放这两个位置，恢复时会**互相覆盖（rcx/rdx 交换）**。
   现在入口给 80 字节、保存槽在 +88/+96/+104，明确避开。
-- 版本识别：入口 5 字节 + 出口 10 字节的字节签名，先试 2.7.3.0，不匹配再试 2.6.6.0，都不匹配就放弃安装。
+- 版本识别分两层：**先用 EEex 自己的 label 当指纹**（做法借鉴 `StickLuaFunctions` 的
+  `EEex_Label("Hook-CAIGroup::IsPartyLeader()-Override")` 比对），我们用的是本来就依赖的
+  `Hook-CGameEffectDamage::ApplyEffect()-StartingCalculations`：
+  2.6.6.0 = `0x1401AD03A`、2.7.3.0 = `0x1401AD24A`（用 `InfinityLoader.db` 的 pattern + `ADD`
+  在两个 exe 上算出来核对过）。认不出来再退回「入口 5 字节 + 出口 10 字节」的签名挨个试；
+  **两条路最后都要过签名校验**，所以指纹认错也打不到错地址。
+  指纹在 `install()` 里就跑（伤害钩子接管时），日志打
+  `版本指纹：2.7（入口=1401AD24A 出口=1401AD391）`；两个伤害钩子 label 都读出来，
+  能顺带确认 EEex 的 pattern 表确实按当前 exe 解析（2.6 的出口是 `0x1401AD181`）。
 - Lua 侧：`gsCombatStats_HealStart(effect, target)` 记目标起始 HP、`m_id` 与
   `m_sourceId / m_sourceType / m_sourceRes / m_effectAmount`；`gsCombatStats_HealDone(target)`
   读 HP 差、打 `HL` 日志，`HEAL_ACCOUNT` 打开时才入账。
@@ -522,9 +536,25 @@ gsdmg_hlr<slot>     被治疗
   也就是**加载器会把代码段设成受保护状态**。我们前面 0.7.0～0.7.7 一次都没关过它——
   和「写任何 `.text` 地址都崩」的现象正好对上。`EEex.md` 的 API 附录里没有这两个函数，所以当初没查到。
 - 0.8.0 的处置：① 每次 `JITAt` / `HookAfterRestoreWithLabels` 都用 `DisableCodeProtection` 包住；
-  ② 仍保留死区探针（`gscs.HEAL_PROBE`）先验证一次写入，成功后回读 8 字节并写日志；
+  ② 保留死区探针（`gscs.HEAL_PROBE`）先验证一次写入，成功后回读 8 字节并写日志；
   ③ 装钩子依旧放在菜单载入回调里（与 EEex 自己的补丁同阶段），并保留
   `gsCombatStats_off.txt` 应急开关。
+- **0.9.1 修掉探针地址写死**（2026-12-04）：原先把死区写死成 `0x140020C30`，但它在 **2.6 构建上是真实指令**
+  （`48 83 7c 0a 48 00 …`，2.7 构建才是 16 个 `CC`），而探针又在版本识别之前执行 —— 在 2.6 上会往活代码里写 `jmp`。
+  现在：死区**按版本登记**（2.7 `0x140020C30` / 2.6 `0x140020C10`，都是该构建里第一段 16 字节 `CC` 对齐填充），
+  写之前**逐字节确认 16 个全是 `0xCC`**，不满足就只打一行「跳过探针」继续装钩子；探针失败也不再中止安装（它只是诊断）。
+  另外版本识别改成「EEex label 指纹优先、签名兜底」，见上一条。
+
+**从 `StickLuaFunctions`（`M_Stick.lua`）借的三样东西**（2026-12-04 对照后采纳）：
+
+| 做法 | 他们的写法 | 我们的用法 |
+|---|---|---|
+| label 指纹认版本 | `EEex_Label("Hook-CAIGroup::IsPartyLeader()-Override")` = `0x14011ABFA`(2.6) / `0x14011AC1A`(2.7) | 用我们本来就依赖的 `Hook-CGameEffectDamage::…-StartingCalculations`（`0x1401AD03A` / `0x1401AD24A`），少依赖一个无关 label |
+| 双版本地址表 | `st_EngineAddress27[address26] = address27`，`ST_RegisterEngineAddress` 冲突时 `error` | 按版本分成两张完整地址表（entry/exit/probe），每条都过字节签名；不做「2.6 为键」的间接映射 |
+| 代码保护包裹 | 整个文件只在开头 `DisableCodeProtection()`、结尾 `EnableCodeProtection()`，中间注册全部钩子 | **逐次**包住每个 patch，日志能精确指到「入口 / 出口 / 死区」哪一步失败 |
+
+**没有采纳**：他们在不认识的版本上直接 `error()`，会让整个 `M_*.lua` 加载失败（连累同文件其它功能）；
+我们选择「打日志 + 关掉治疗统计」，伤害统计和其它逻辑照常跑。
 - **0.8.0 实测（2026-12-04 晚）**：启动不再崩，日志依次走通
   `代码保护开关 API=true → JIT 自检 ok @0x143556078 → 死区写入 ok：E9 44 54 53 03 CC CC CC →
   装入口 BG2EE 2.7.3.0 @0x1401B50E0 → 入口 ok → 治疗钩子已安装，出口=false`，
@@ -592,7 +622,7 @@ end)
 - 存档：`m_lSummonedBy` 跨读档可能失效（EEex 就是为这个才存 UUID 再回调重连），
   所以**缓存要能在 `EEex_Sprite_AddLoadedListener` 里重建**，别只信内存里那张表。
 
-### 2.3.1 身份：按 CRE resref 记账，不按头像槽位
+### 2.3.1 身份：按 EEex UUID 记账（不再按头像槽位 / resref）
 
 **曾经的问题（schema 1，2026-12-03 之前）**：`slotOf()` 用 `EEex_Sprite_GetPortraitIndex`，
 落盘键是 `gsdmg_<slot>_<type>`。它记录的是「第几个头像位」，不是「谁」：
@@ -708,22 +738,22 @@ uuid 取不到 → resref 非空且不是 CHARBASE → tag = 小写、非 [a-z0-
 > 「上一场战斗」刻意**不落盘**：只放内存 Lua 表。读档后它应该为空——
 > 因为读档等于换了一条时间线，保留反而诡异。
 
-**阶段 1 落地（2026-12-03，schema 3）**：类型桶 15，每个在队队员最多写 35 个整数
-（当前只写其中 32 个；治疗两列见 2.2.2，尚未落地）：
+**阶段 1 落地（2026-12-03，schema 3）**：类型桶 15，每个在队队员最多写 36 个整数：
 
 | 键 | 数量 | 内容 |
 |---|---|---|
 | `gsdmg_<tag>_<type>` | 15 / 队员 | 队员累计（有符号） |
 | `gsdmg_sm_<tag>_<type>` | 15 / 队员 | 召唤物按主人拆（面板可选展开） |
 | `gsdmg_tk<tag>_<kind>` | 2 / 队员 | 承伤（`1` 物理 / `2` 非物理，见 2.2.1） |
-| `gsdmg_hl<tag>_<kind>` | 2 / 队员 | 提供的治疗（`1` 给队伍 / `2` 其他，见 2.2.2，未落地） |
-| `gsdmg_hlr<tag>` | 1 / 队员 | 被治疗总量（见 2.2.2，未落地） |
+| `gsdmg_tks<tag>` | 1 / 队员 | 召唤物承伤总数（不分类型，见 2.2.1） |
+| `gsdmg_hl<tag>_<kind>` | 2 / 队员 | 提供的治疗（`1` 给队伍 / `2` 其他，见 2.2.2） |
+| `gsdmg_hlr<tag>` | 1 / 队员 | 被治疗总量（见 2.2.2） |
 | `gsdmg_sum_<type>` | 15 | 召唤物合计 |
 | `gsdmg_ver` | 1 | schema 版本（当前 `3`） |
 
 - 承伤/治疗的键都是**加法键**：老档没有这些键时 `GetGlobalInt` 返回 0，已有累计不受影响。
 - 只写**当前在队**的队员；离队者的键原地保留（回队继续累加），不主动删、不建花名册；
-- 键名不绑队伍规模：现在是「每人 32 个 + 合计 15 + 版本 1」，按需增长；
+- 键名不绑队伍规模：现在是「每人 36 个 + 合计 15 + 版本 1」，按需增长；
 - 只在事件里改内存，**每 5 s（150 tick）或战斗结束时落盘一次**，崩溃/中途存档最多丢 5 秒；
 - 首次进入 / `gsdmg_ver ~= 3` → 内存清零并重写版本（schema 1 的槽位键、schema 2 的 resref 键都弃用）；
 - **时间倒退**（读更早的档 / 新游戏）→ **不 flush**，直接丢内存并重读 GAM：
@@ -737,13 +767,15 @@ uuid 取不到 → resref 非空且不是 CHARBASE → tag = 小写、非 [a-z0-
   curSummonBy / curTaken / last / lastSummon / lastSummonBy / lastTaken / meta / battle / types /
   kinds / party`（给面板用；**每次重新取，表会被换成新表**）。除 `accSummon` 外，
   各表都是 `tag → 行` 的映射；`party` 是按头像序的 `{ slot, tag, resref, name, uuid }` 列表，
-  面板照它出行即可（离队者自动不显示）。治疗落地后追加
-  `accHeal / accHealRecv / curHeal / curHealRecv / lastHeal / lastHealRecv`（见 2.2.2）。
+  面板照它出行即可（离队者自动不显示）。另含 `accTakenSummon / curTakenSummon / lastTakenSummon`
+  （召唤物承伤，`tag → 数字`，见 2.2.1）与 `accHeal / accHealRecv / curHeal / curHealRecv /
+  lastHeal / lastHealRecv`（见 2.2.2）。
 - `gsCombatStats_GetParty()`：只返回当前队伍的身份列表（面板需要时单独调）。
 - `gsCombatStats_Dump()`：往 EEex 控制台打一份累计 / 本场 / 上一场快照；默认绑 **F9**。
-  每段按 tag 出行（`slotN tag=…: …`），并带一行「承伤」`slotN tag=…: phys=… magic=…`
-  （治疗落地后同位置再加 `hl=队伍/其他 recv=…`）；第一行之后还会按头像序打印**队伍身份**
-  （`pidx / cidx / resref / tag / name / uuid`），用于核对「按谁记账」（见 2.3.1）。
+  每段按 tag 出行（`slotN tag=…: …`），并带一行「承伤」：
+  `slotN tag=…: phys=… magic=… | 召唤物承伤=… | 治疗 队伍=… 其他=… 受到=…`；
+  第一行之后还会按头像序打印**队伍身份**（`pidx / cidx / resref / tag / name / uuid`），
+  用于核对「按谁记账」（见 2.3.1）。
 
 ### 2.5 「一场战斗」的边界（这是 Part 1 唯一的真设计题）
 
@@ -819,12 +851,13 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/30)`；只统计有伤害的
 
 三个视图（同一面板内切换，或三个页签）：
 
-1. **累计**（读落盘的 `acc` / `accSummon` / `accTaken`）：队员 × 15 类，可排序；显示总量、占比、每人合计，
-   右侧附两列承伤（物理 / 非物理），底部单独一行「召唤物合计」（可展开成按主人拆）。
+1. **累计**（读落盘的 `acc` / `accSummon` / `accTaken` / `accTakenSummon`）：队员 × 15 类，
+   可排序；显示总量、占比、每人合计，右侧附承伤：物理 / 非物理两列 + **召唤物承伤**（单个数），
+   底部单独一行「召唤物合计」（可展开成按主人拆）。
 2. **上一场**（读 `last`）：同样的表 + 战斗时长 / DPS / 峰值 6 秒伤害，同样带召唤物与承伤行。
 3. **拦截**（Part 2 用，见 3.4）。
 
-**输出和承伤分开展示**：15 类输出 + 2 列承伤并排还能看；治疗落地后再加一列「提供治疗」
+**输出和承伤分开展示**：15 类输出 + 3 个承伤数并排还能看；治疗再加一列「提供治疗」
 （tooltip 拆「给队伍 / 其他」），一屏放不下就切成「输出 / 承受 / 治疗」三个页签，不要硬塞。
 
 **展示只列当前在队的队员**（按队伍顺序遍历 `EEex_Sprite_GetInPortrait(0..n-1)`）：
@@ -985,7 +1018,7 @@ end
 | 0 | 只观察：接钩子、把每次伤害打成一行日志（`sourceType` / `sourceRes` / `mode` / raw / HP差） | 确认字段与口径，收集真实数据；**顺带确定 3.2 的「无来源」判据是否成立** |
 | 1 | Part 1 统计本体：队员×15 类累计 + 承伤两桶 + 召唤物 + 本场 + 上一场 + 落盘 | 统计可用（面板留到 1.5） |
 | 1.5 | 面板（累计 / 上一场 / 拦截三页） | 游戏内可查 |
-| 1.6 | 治疗（提供者 2 桶 + 被治疗，见 2.2.2） | 汇编钩子已装、默认只观察；确认 `m_sourceId` 后开 `HEAL_ACCOUNT` |
+| 1.6 | 治疗（提供者 2 桶 + 被治疗，见 2.2.2） | 汇编钩子已装；0.8.2 起默认入账（`HEAL_ACCOUNT=true`），无来源的再生类自愈只计数不入账 |
 | 2 | Part 2 **观察模式**：只记录「会削成什么」 | 用真实战斗校准阈值/白名单 |
 | 3 | Part 2 真削：R1 白名单 + R2 归一 + R3 上限 | 平衡修正上线 |
 | 4 | 拦截页 + 参数外置（2DA/ini） | 可维护性 |
@@ -1009,12 +1042,13 @@ end
 （尤其：多重类型、`pure`、带元素附加的武器是不是独立 effect）。
 
 **阶段 1 落地情况（2026-12-03）**：`M_GSCS.lua` 已含队员/召唤物分桶（15 类）、
-**队员承伤两桶（物理 / 非物理）**、战斗边界、`gsdmg_*` 落盘与读档重载、
+**队员承伤两桶（物理 / 非物理）+ 召唤物承伤总数（归主人）**、战斗边界、`gsdmg_*` 落盘与读档重载、
 **按 EEex UUID 派生的 tag 记账（schema 3）**、F9 快照（含承伤行与队伍身份自检 `pidx/cidx/resref/tag/name/uuid`）；
 桩测 `tests/stage1_smoke.lua` 覆盖队员输出、召唤物归属、敌人打队员、超时切换、换图丢弃、
-读档重载、pure/other/组合归类、承伤分类与负值剔除、**换位后数字跟 tag 走**、**同 resref 克隆加后缀**、
-F9 身份行与承伤行，双运行时 `ALL PASS`。
-**尚未做**：面板（阶段 1.5）、治疗入账（钩子已装、默认观察）、读档回调的精确识别、手动清空本场/进战斗自动清零的开关。
+读档重载、pure/other/组合归类、承伤分类与负值剔除、**召唤物承伤归主人（敌方召唤物不计）**、
+**换位后数字跟 tag 走**、**同 tag 冲突加后缀**、F9 身份行与承伤行，双运行时 `ALL PASS`。
+**尚未做**：面板（阶段 1.5）、读档回调的精确识别、手动清空本场/进战斗自动清零的开关、Part 2；
+治疗入账自 0.8.2 起默认开启（见 2.2.2）。
 
 ---
 
@@ -1038,11 +1072,12 @@ F9 身份行与承伤行，双运行时 `ALL PASS`。
 7b. **换位/离队后的归属**：A 打一场 → 把 A 和 B 换位 → 再打一场，两人累计应各归各位；
    踢掉 B 再招回，B 的累计应还在、并能继续加。
 7c. **只显示在队**：B 离队时面板不显示 B 的行；招回后行恢复、数字连续。
-7d. **同 resref 的克隆 NPC**：确认碰撞检测打警告并加 `_<slot>` 后缀，不能把两人的伤害并成一行。
-7e. **承伤两桶**：木桩战里分别吃 ①四种物理武器（钝/刺/斩/远程）②火球 ③纯粹伤害
-   ④带元素附加的武器，核对 F9 的 `phys` / `magic` 两列；同时确认 Stoneskin 吃掉的不计、
-   负伤害（治疗/抗性 >100%）不进承伤、召唤物挨打不计入队员承伤。
-7f. **治疗（观察期）**：先看 `HL` 日志确认 `srcId/srcType/srcRes` 的取值，再打开 `HEAL_ACCOUNT`：
+7d. **同 tag 冲突**（UUID 缺失才会发生）：确认碰撞检测打警告并加 `_<slot>` 后缀，不能把两人的伤害并成一行。
+7e. **承伤两桶 + 召唤物承伤**：木桩战里分别吃 ①四种物理武器（钝/刺/斩/远程）②火球 ③纯粹伤害
+   ④带元素附加的武器，核对 F9 的 `phys` / `magic` 两列；再让一只**队员的召唤物**挨打，
+   确认它的伤害只进「召唤物承伤」总数、**不**进主人的 phys/magic，也不进队员承伤；
+   同时确认 Stoneskin 吃掉的不计、负伤害（治疗/抗性 >100%）不进承伤；敌方召唤物挨打不计。
+7f. **治疗**（`HEAL_ACCOUNT` 自 0.8.2 起默认开；要复核就先临时改 `false` 只看 `HL` 日志）：
    ①A 治疗自己/队友 → 记在 A 的「给队伍」，B 的「被治疗」同步涨；
    ②A 的召唤物治疗队友 → 记在 A 名下；③治疗友军 NPC/召唤物 → 进 A 的「其他」；
    ④满血再治疗 → 只记有效部分（0 或不足）；⑤喝药水/再生 → 确认 `srcType` 与 `srcId` 指向谁
@@ -1117,7 +1152,8 @@ TP2 只需要查「装了 EEex」（`M___EEex.lua` / `EEex_Sprite.lua`）。
 | stutter 阈值 | `eeex-v1.3.1/EEex/copy/EEex_scripts/EEex_StutterDetector.lua:69-90` |
 | UI 每帧回调先例 | `bg-eeex-buffbot/buffbot/BuffBot.menu:30-40`、`BfBotExe.lua:2316-2330` |
 | 队员槽位判定先例 | `bg-eeex-buffbot/buffbot/BfBotExe.lua:96`、`:2044`、`:2073` |
-| 身份键：`CGameSprite.m_resref` `+0x540` | `EEex.md` CGameSprite 字段表；取法见 `EEex_Debug.lua:95`（`object.m_resref:get()`） |
+| 身份键：`sprite:getUUID()` | `EEex_Sprite.lua:240`（`EEex_Sprite_GetUUID`）；键名如 `u00000017`，30 字符以内 |
+| 身份键不能用 `m_resref` | 队员（含主角）实测恒为 `CHARBASE`，见 2.3.1 |
 | 队员没有名字 strref | `eeex-v1.3.1/EEex/copy/EEex_scripts/EEex_Sprite.lua:582`（`GetNameRef` 的 `0xFFFFFFFF` 兜底） |
 | 显示名取法 | `EEex_Sprite.lua:577`（`m_sName.m_pchData:get()`） |
 | 枚举队伍 | `EEex_Sprite.lua:183`（`GetNumCharacters`）、`:195`（`GetInPortrait`） |

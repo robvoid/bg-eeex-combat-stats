@@ -6,7 +6,7 @@
 --   5) 换位时数字跟 UUID 走、无 UUID 时退到 resref
 -- 运行（工作区根目录）：
 --   C:\tools\lua-5.2.4_Win64_bin\lua52.exe bg-eeex-combat-stats\tests\stage1_smoke.lua
---   C:\ProgramData\anaconda3\python.exe -X utf8 tools\luajit_run.py bg-eeex-combat-stats\tests\stage1_smoke.lua
+--   dotnet run --project scripts\luajit-host --no-build -v q -- bg-eeex-combat-stats\tests\stage1_smoke.lua
 
 local MOD_LUA = "bg-eeex-combat-stats/gsCombatStats/lua/M_GSCS.lua"
 
@@ -51,7 +51,13 @@ function EEex_Sprite_GetNumCharacters() return G_members end
 function EEex_Sprite_GetInPortrait(i) return G_portraits[i] end
 function EEex_Sprite_GetCharacterIndex(sprite) return sprite.cidx or sprite.slot end
 function EEex_Sprite_GetName(sprite) return sprite.name or "?" end
-function EEex_ToHex(n, width) return string.format("%X", n) end
+function EEex_ToHex(n, width)
+	-- 真 EEex_ToHex 输出不带 0x 前缀；本机 %X 只有 32 位，大地址要拆两半
+	if n >= 0x100000000 then
+		return string.format("%X%08X", math.floor(n / 0x100000000), n % 0x100000000)
+	end
+	return string.format("%X", n)
+end
 
 local G_objects = {}
 function EEex_GameObject_Get(id) return G_objects[id] end
@@ -81,15 +87,27 @@ function EEex_GenLuaCall(name, meta) return {} end
 function EEex_FlattenTable(t) return t end
 EEex_HookIntegrityWatchdogRegister = { RAX = 0, RCX = 1, RDX = 2, R8 = 3, R9 = 4, R10 = 5, R11 = 6 }
 
+-- 版本指纹：2.7 的两个伤害钩子 label
+function EEex_Label(name)
+	if name == "Hook-CGameEffectDamage::ApplyEffect()-StartingCalculations" then
+		return 0x1401AD24A
+	elseif name == "Hook-CGameEffectDamage::ApplyEffect()-OnDone" then
+		return 0x1401AD391
+	end
+	return 0
+end
+
 local HEAL_MEM = {}
 local function memSet(addr, bytes)
 	for i, b in ipairs(bytes) do HEAL_MEM[addr + i - 1] = b end
 end
 function EEex_ReadU8(addr) return HEAL_MEM[addr] or 0 end
 
--- 2.7.3.0 的入口 5 字节（push rbx/rbp/rsi/rdi）/ 出口 10 字节
+-- 2.7.3.0 的入口 5 字节（push rbx/rbp/rsi/rdi）/ 出口 10 字节 / 死区 16 字节 0xCC
 memSet(0x1401B50E0, { 0x40, 0x53, 0x55, 0x56, 0x57 })
 memSet(0x1401B54C4, { 0xC7, 0x85, 0x14, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00 })
+memSet(0x140020C30, { 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
+	0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC })
 
 SDL_Keycode = { SDLK_F9 = 0x40000042, SDLK_F10 = 0x40000043 }
 
@@ -108,14 +126,25 @@ listeners.ui()
 local gs = gsCombatStats
 assert(gs.installed == true, "钩子未安装")
 assert(gs.gateActive == true, "闸门未打开")
+assert(gs.gameVersion == "2.7", "伤害钩子路径也应识别版本指纹，实际 " .. tostring(gs.gameVersion))
 assert(gs.SCHEMA == 3, "schema 应为 3（按 EEex UUID 记账）")
 assert(gs.healHookActive == true, "治疗钩子未安装（签名应匹配 2.7）")
+assert(gs.healVersion == "2.7", "版本指纹应识别为 2.7，实际 " .. tostring(gs.healVersion))
 assert(#jitPatches == 3, "应 patch 死区 + 入口 + 出口三处（测试里打开了出口开关）：" .. tostring(#jitPatches))
 assert(jitPatches[1] == 0x140020C30, "应先试写死区（0x140020C30）")
 assert(jitPatches[2] == 0x1401B50E0, "再 patch 入口（0x1401B50E0）")
 assert(jitPatches[3] == 0x1401B54C4, "再 patch 出口（0x1401B54C4）")
 assert(protCalls.off == 3 and protCalls.on == 3,
 	"每次 patch 都要成对关/开代码保护，实际 off=" .. protCalls.off .. " on=" .. protCalls.on)
+
+-- 死区不干净（不是 16 个 0xCC）时必须跳过探针，不能盲写别人的代码
+local beforeReinstall = #jitPatches
+HEAL_MEM[0x140020C30] = 0x90
+gs.healHookActive = false
+gs.installHealHook()
+assert(#jitPatches == beforeReinstall + 2,
+	"死区不干净时应跳过探针、只装入口+出口，实际新增 " .. tostring(#jitPatches - beforeReinstall))
+gs.healHookActive = true
 
 gs.HEAL_ACCOUNT = true   -- 测试里直接调 Lua 回调，打开入账
 gs.DEBUG_HEAL = false
@@ -266,6 +295,22 @@ expect("u12 承伤 phys=5", S().accTaken["u12"][1] == 5, tostring(S().accTaken["
 expect("u12 承伤 magic=0", S().accTaken["u12"][2] == 0, tostring(S().accTaken["u12"][2]))
 
 ------------------------------------------------------------
+-- 3b) 召唤物承伤：主人是队员才算，不分类型、单个数
+------------------------------------------------------------
+G_ticks = 1025
+local enemyPet = makeSprite(-1, 100, "enemy")
+hit(makeEffect({ flags = 0, amt = 7 }), enemyPet, pet, 43)           -- 物理 7
+hit(makeEffect({ flags = 8 * 65536, amt = 5 }), enemyPet, pet, 38)   -- 火焰 5
+expect("召唤物承伤合计 12", S().accTakenSummon["u11"] == 12, tostring(S().accTakenSummon["u11"]))
+expect("召唤物承伤本场同步", S().curTakenSummon["u11"] == 12, tostring(S().curTakenSummon["u11"]))
+expect("主人承伤不受影响", S().accTaken["u11"][1] == 0 and S().accTaken["u11"][2] == 0)
+
+G_objects[88] = enemy2   -- 敌方召唤物：主人不是队员，不计
+local foePet = makeSummon(88, 40, "foepet")
+hit(makeEffect({ flags = 0, amt = 9 }), enemyPet, foePet, 31)
+expect("敌方召唤物承伤不计", S().accTakenSummon["u11"] == 12, tostring(S().accTakenSummon["u11"]))
+
+------------------------------------------------------------
 -- 4) 无伤害超过 90 s，且引擎没有「还在打」信号：本场进上一场，再开新场
 ------------------------------------------------------------
 G_ticks = 4000   -- 距上次事件 2980 tick > 2700（90 s）
@@ -298,6 +343,7 @@ hit(makeEffect({ flags = 8 * 65536, amt = 3 }), hero0, enemy6, 97)
 expect("累计键存在", GLOBALS["gsdmg_u11_" .. IDX.fire] == 51, tostring(GLOBALS["gsdmg_u11_" .. IDX.fire]))
 expect("召唤物按主人落盘", GLOBALS["gsdmg_sm_u11_" .. IDX.magic] == 12, tostring(GLOBALS["gsdmg_sm_u11_" .. IDX.magic]))
 expect("召唤物合计落盘", GLOBALS["gsdmg_sum_" .. IDX.magic] == 12, tostring(GLOBALS["gsdmg_sum_" .. IDX.magic]))
+expect("召唤物承伤落盘", GLOBALS["gsdmg_tksu11"] == 12, tostring(GLOBALS["gsdmg_tksu11"]))
 expect("schema 落盘为 3", GLOBALS["gsdmg_ver"] == 3, tostring(GLOBALS["gsdmg_ver"]))
 
 ------------------------------------------------------------
@@ -496,8 +542,9 @@ expect("快照含第二人", has("pidx=1 cidx=1 resref=[CHARBASE] tag=u13"))
 expect("快照含累计行", has("slot0 tag=u11: fire=1023"))
 expect("快照含承伤标题", has("承伤（phys=物理"))
 expect("快照含承伤数值", has("slot1 tag=u13: phys=12 magic=9"))
-expect("快照含治疗提供", has("slot0 tag=u11: phys=0 magic=0 | 治疗 队伍=35 其他=10 受到=0"))
-expect("快照含被治疗", has("slot1 tag=u13: phys=12 magic=9 | 治疗 队伍=0 其他=0 受到=35"))
+expect("快照含召唤物承伤", has("slot0 tag=u11: phys=0 magic=0 | 召唤物承伤=12 | 治疗 队伍=35 其他=10 受到=0"))
+expect("快照含治疗提供", has("| 治疗 队伍=35 其他=10 受到=0"))
+expect("快照含被治疗", has("slot1 tag=u13: phys=12 magic=9 | 召唤物承伤=0 | 治疗 队伍=0 其他=0 受到=35"))
 expect("快照含会话治疗数", has("heal="))
 G_portraits = {}
 G_members = 0

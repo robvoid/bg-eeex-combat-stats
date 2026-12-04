@@ -4,9 +4,11 @@
 
 > 当前状态：**阶段 1（统计本体）**。两个组件安装流程可用；`M_GSCS.lua` 已接上
 > `CGameEffectDamage::ApplyEffect()` 的入口/出口两个 Lua 钩子，按 **15 类**（13 类 + `pure` + `other`）
-> 统计队员 / 队员召唤物的实际伤害，另外统计**队员承伤**（只分物理 / 非物理两桶），
+> 统计队员 / 队员召唤物的实际伤害，另外统计**队员承伤**（只分物理 / 非物理两桶）与
+> **召唤物承伤**（不分类型，单个总数，归到主人名下），
 > 维护「本场 / 上一场」，并**按 EEex UUID 派生的 tag** 把累计写进 GAM 全局整数（schema 3）。
-> 治疗另自装 `CGameEffectHeal::ApplyEffect` 的汇编钩子，**默认只观察（打日志）不入账**。
+> 治疗另自装 `CGameEffectHeal::ApplyEffect` 的汇编钩子，**0.8.2 起默认入账**
+> （`srcId <= 0` 的再生类周期自愈不计）。
 > **不改任何伤害数值**；面板还没做（阶段 1.5）。
 
 ## 组件
@@ -60,7 +62,8 @@ docs/
 | 本场 / 上一场 | 纯内存；超时结束时本场进上一场 |
 | 累计 | 写 GAM 全局整数，每 5 s 或战斗结束落盘 |
 | 承伤（队员） | 只分**物理 / 非物理**两桶（省字段）：物理 = 钝/刺/斩/远程，其余全算非物理；混合类型归非物理；只算实际掉的血、负伤害不计 |
-| 治疗 | 自装 `CGameEffectHeal::ApplyEffect` 钩子（入口 + 出口），按**提供者**记两桶：给队伍 / 其他；另记每人**实际收到**的治疗。默认 `HEAL_ACCOUNT=false` 只打日志 |
+| 承伤（召唤物） | 不分类型，单个总数，记在**主人**名下；只算队员的召唤物、只算正的 HP 差（敌方召唤物/主人离队不计） |
+| 治疗 | 自装 `CGameEffectHeal::ApplyEffect` 钩子（入口 + 出口），按**提供者**记两桶：给队伍 / 其他；另记每人**实际收到**的治疗。0.8.2 起默认 `HEAL_ACCOUNT=true` 入账；`srcId<=0` 的再生类自愈只计数不入账 |
 
 **落盘键**（schema 3，按 tag 记账；键数随在队人数增长，不固定）：
 
@@ -69,6 +72,7 @@ docs/
 | `gsdmg_<tag>_<type>` | 15 / 人 | 队员累计（有符号） |
 | `gsdmg_sm_<tag>_<type>` | 15 / 人 | 召唤物按主人拆 |
 | `gsdmg_tk<tag>_<kind>` | 2 / 人 | 承伤（`1` 物理 / `2` 非物理） |
+| `gsdmg_tks<tag>` | 1 / 人 | 召唤物承伤总数（不分类型） |
 | `gsdmg_hl<tag>_<kind>` | 2 / 人 | 提供的治疗（`1` 给队伍 / `2` 其他；`HEAL_ACCOUNT` 打开后才写） |
 | `gsdmg_hlr<tag>` | 1 / 人 | 该队员实际收到的有效治疗 |
 | `gsdmg_sum_<type>` | 15 | 召唤物合计 |
@@ -80,7 +84,7 @@ docs/
 
 **调试**：聊天/游戏界面按 **F9**，EEex 控制台会打印「累计 / 本场 / 上一场」快照，每段按队伍顺序
 逐人一行（`slotN tag=…: …`），承伤 / 治疗行是
-`slotN tag=…: phys=… magic=… | 治疗 队伍=… 其他=… 受到=…`，第一行还会给出
+`slotN tag=…: phys=… magic=… | 召唤物承伤=… | 治疗 队伍=… 其他=… 受到=…`，第一行还会给出
 `本次会话 events/battles/sum/heal` 与引擎的 `counter/enemy` 两个信号；紧接着是按头像序的**队伍身份**：
 
 ```
@@ -114,10 +118,12 @@ docs/
 - **治疗**：`gsCombatStats_HealStart/HealDone` 由自装钩子驱动（启动时自动装，F10 可手动补装）。装钩子要
   `EEex_DisableCodeProtection()` / `EEex_EnableCodeProtection()` 成对包住（InfinityLoader 默认把代码段设成
   受保护，不关就写不进 `.text`，会直接崩）；日志会按顺序打
-  「代码保护 API → JIT 自检 → 试写死区 → 核对签名 → 装入口 → 装出口」，崩在哪一步一眼能看出来。
+  「代码保护 API → 版本指纹 → JIT 自检 → 试写死区 → 核对签名 → 装入口 → 装出口」，崩在哪一步一眼能看出来。
+  版本识别先用 EEex 的 label 指纹（伤害钩子的地址，2.6/2.7 不同），认不出再按字节签名试；
+  死区探针按版本登记，且写之前要求 16 字节全是 `0xCC`，否则跳过（不会盲写别的版本的代码）。
   装好后 `HEAL_ACCOUNT = true`，治疗开始入账；**但 `srcId <= 0` 的再生类周期自愈不入账**
   （实测每秒一条、满血也触发，进了「受到」就会把数字拉偏），只写日志并计入 F9 首行的 `self=`。
-- 召唤物承伤暂不统计；面板、自动清零开关留到下一阶段。
+- 面板、自动清零开关留到下一阶段。
 
 ## 阶段 0：观察日志
 
@@ -163,16 +169,16 @@ docs/
 - `srcType/srcRes`：用来区分法术（1）/ 物品（2）/ 天生能力；药水与再生也在观察范围内
 - `dstSlot`：受益者槽位（`-1` = 非队员，比如召唤物/友军）
 
-桩测（工作区根目录，两个运行时都要跑、输出应一致）：
+桩测（工作区根目录，两个运行时都要跑、输出应一致；LuaJIT 走 `scripts/luajit-host`）：
 
 ```
 C:\tools\lua-5.2.4_Win64_bin\lua52.exe bg-eeex-combat-stats\tests\stage0_smoke.lua
-C:\ProgramData\anaconda3\python.exe -X utf8 tools\luajit_run.py bg-eeex-combat-stats\tests\stage0_smoke.lua
+dotnet run --project scripts\luajit-host --no-build -v q -- bg-eeex-combat-stats\tests\stage0_smoke.lua
 C:\tools\lua-5.2.4_Win64_bin\lua52.exe bg-eeex-combat-stats\tests\stage1_smoke.lua
-C:\ProgramData\anaconda3\python.exe -X utf8 tools\luajit_run.py bg-eeex-combat-stats\tests\stage1_smoke.lua
+dotnet run --project scripts\luajit-host --no-build -v q -- bg-eeex-combat-stats\tests\stage1_smoke.lua
 ```
 
-预期：`stage0` → `ALL PASS (8 events)`；`stage1` → `ALL PASS (battles=6, events=22)`。
+预期：`stage0` → `ALL PASS (8 events)`；`stage1` → `ALL PASS (battles=6, events=25)`。
 
 ## 设计要点
 
@@ -181,6 +187,7 @@ C:\ProgramData\anaconda3\python.exe -X utf8 tools\luajit_run.py bg-eeex-combat-s
 - 钩子是 EEex 装好的私有入口（`EEex_Sprite_Hook_OnDamageEffect*`），要用「包装原函数」的方式接，不能直接覆盖；
 - 只统计 HP 差，不用 `m_effectAmount`；
 - 承伤只分物理（钝/刺/斩/远程）与非物理，混合类型归非物理；负伤害不进承伤；
+- 召唤物承伤只记总数并归到主人，不混进队员的 phys/magic；敌方召唤物不计；
 - 百分比模式的「数值」是百分数，不是血量；
 - `DAMAGES.IDS` 的值是位值且 `CRUSHING = 0`，不能直接当数组下标；
 - 纯粹伤害只认 `0xFFFF0000`（类型字段全 1），不吃类型抗性、单列 `pure`；`0xFFFFFFFF` 不可用（低 16 位模式变 `0xFFFF`，等于 0 伤害）；
