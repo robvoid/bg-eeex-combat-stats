@@ -617,7 +617,7 @@ local secCount = 0
 if u11sec then for _ in pairs(u11sec) do secCount = secCount + 1 end end
 expect("DPS：u11 有秒桶", secCount > 0, tostring(secCount))
 gsCombatStats_SetView("cur")
-expect("DPS：本场标题带峰值/平均", gsCombatStats_PanelTitle():find("DPS 峰") ~= nil,
+expect("DPR：本场标题带峰值/平均", gsCombatStats_PanelTitle():find("DPR 峰") ~= nil,
 	tostring(gsCombatStats_PanelTitle()))
 gsCombatStats_SetView("acc")
 
@@ -708,6 +708,27 @@ local closedBefore2 = G_actionbarClosed
 G_actionbarMenu.reference_onClose.fn()
 expect("HUD onClose 不套娃", G_actionbarClosed == closedBefore2 + 1,
 	tostring(G_actionbarClosed))
+
+------------------------------------------------------------
+-- 10f) DPR 口径：峰 = 最猛的一整轮（6 秒窗口和），均 = 总输出 ÷ 轮数
+------------------------------------------------------------
+S().meta.loaded = true
+local battle = S().battle
+local tickNow = Infinity_GetGameTicks()
+for k in pairs(S().sec) do S().sec[k] = nil end
+battle.active = true
+battle.startTick = tickNow - 600           -- 600 tick = 20 秒 = 3.33 轮
+battle.lastTick = tickNow
+-- 每秒 30 点：前两轮 180/轮，最后 8 秒也算…
+S().sec["u11"] = { [0] = 30, [1] = 30, [2] = 30, [3] = 30, [4] = 30, [5] = 30 }
+battle.maxSec = 5
+gsCombatStats_SetView("cur")
+local title = gsCombatStats_PanelTitle()
+-- 6 个桶 × 30 = 一轮 180；总 180 ÷ 3.33 轮 ≈ 54
+expect("DPR：峰是一整轮（180 而不是每秒 30）", title:find("DPR 峰 180") ~= nil, title)
+expect("DPR：均是总量÷轮数", title:find("均 54") ~= nil, title)
+gsCombatStats_SetView("acc")
+S().meta.loaded = false
 
 G_portraits = {}
 G_members = 0

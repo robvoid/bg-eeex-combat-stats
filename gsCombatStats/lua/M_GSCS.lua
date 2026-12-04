@@ -15,7 +15,7 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.10.0-stage1"
+gscs.VERSION = "0.11.2-stage1"
 
 -- 开关
 gscs.DEBUG_DAMAGE = false   -- 每条伤害打一行（阶段 0 的诊断用，平时关）
@@ -195,12 +195,17 @@ gscs.damageKind = damageKind
 local SLOT_COUNT = 6
 local SCHEMA = 3
 local MAX_TAG = 8
-local BATTLE_GAP = 2700       -- 90 s × 30 tick/s：无伤害超时才考虑结束
-local BATTLE_MAX_IDLE = 9000  -- 5 min：引擎一直说「还在打」时的硬上限
-local BATTLE_MAX_SEC = 300    -- 每秒一个 DPS 桶，最多 5 分钟（与硬上限对齐）
-local FLUSH_INTERVAL = 150    -- 5 s：累计值最多丢 5 秒
-local LOAD_JUMP = 60          -- 时间倒退超过 2 s 视为读档/新游戏
-local LONG_JUMP = 432000      -- 4 h：读档到更晚的时间也按重新载入处理
+-- Infinity_GetGameTicks() 的口径：CInfGame.m_worldTime.m_gameTime × TIMER_UPDATES_PER_SECOND（默认 30）。
+-- 但 EEex 文档写"结果再与自身相加"，若实际是 60/s，所有时长要减半；日志里 `t=` 就是用来核这个的，
+-- 改这里一处即可（BATTLE_GAP / LOAD_JUMP 等阈值按 30 写的，改前先量）。
+local TICKS_PER_SEC = 30
+local BATTLE_GAP = 90 * TICKS_PER_SEC   -- 90 s 无伤害才考虑结束
+local BATTLE_MAX_IDLE = 300 * TICKS_PER_SEC -- 5 min：引擎一直说「还在打」时的硬上限
+local BATTLE_MAX_SEC = 300    -- 每秒一个曲线桶，最多 5 分钟（与硬上限对齐）
+local ROUND_SEC = 6           -- 一轮 = 6 秒 = 6 个 1 秒桶（DPR 的窗口）
+local FLUSH_INTERVAL = 5 * TICKS_PER_SEC -- 累计值最多丢 5 秒
+local LOAD_JUMP = 2 * TICKS_PER_SEC -- 时间倒退超过 2 s 视为读档/新游戏
+local LONG_JUMP = 4 * 3600 * TICKS_PER_SEC -- 4 h：读档到更晚的时间也按重新载入处理
 
 gscs.SCHEMA = SCHEMA
 
@@ -226,7 +231,7 @@ local lastHeal, lastHealRecv
 -- 召唤物承伤：不分类型，单个总数，记在主人名下
 local accTakenSummon, curTakenSummon, lastTakenSummon
 
--- DPS 曲线：tag -> { [sec] = 该秒输出 }，只保留本场 / 上一场（纯内存）
+-- 曲线秒桶：tag -> { [sec] = 该秒输出 }，只保留本场 / 上一场（纯内存）
 local lastSec, lastMaxSec, lastDuration = {}, 0, 0
 
 local meta = { loaded = false, seen = false, lastTick = 0, lastFlush = 0 }
@@ -585,7 +590,7 @@ local function endBattle(promote)
 		lastSummon = curSummon
 		lastSec = battle.sec or {}
 		lastMaxSec = battle.maxSec or 0
-		lastDuration = math.max(1, (battle.lastTick - battle.startTick) / 30)
+		lastDuration = math.max(1, (battle.lastTick - battle.startTick) / TICKS_PER_SEC)
 	end
 	cur, curSummonBy, curTaken = {}, {}, {}
 	curHeal, curHealRecv = {}, {}
@@ -974,10 +979,10 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 		battle.events = battle.events + 1
 
 		if taken ~= 0 then
-			-- DPS 曲线：每秒一个桶，记在「提供者」头上（队员本人或其召唤物归主人）
+			-- 曲线秒桶：每秒一个桶，记在「提供者」头上（队员本人或其召唤物归主人）
 			local contribTag = srcTag or ownerTag
 			if contribTag then
-				local sec = math.floor((now - battle.startTick) / 30)
+				local sec = math.floor((now - battle.startTick) / TICKS_PER_SEC)
 				if sec < 0 then sec = 0 elseif sec > BATTLE_MAX_SEC then sec = BATTLE_MAX_SEC end
 				local bucket = battle.sec[contribTag]
 				if not bucket then bucket = {}; battle.sec[contribTag] = bucket end
@@ -1202,8 +1207,8 @@ function gsCombatStats_HealStart(effect, targetSprite)
 
 	if gscs.DEBUG_HEAL then
 		local line = string.format(
-			"[gscs] HL-IN hp=%d max=%d srcId=%d srcType=%d srcRes=[%s] amtIn=%d dstSlot=%d tid=%d",
-			hp, maxHp, srcId, srcType, res, amt, slotOf(targetSprite), tid)
+			"[gscs] HL-IN t=%d hp=%d max=%d srcId=%d srcType=%d srcRes=[%s] amtIn=%d dstSlot=%d tid=%d",
+			nowTicks(), hp, maxHp, srcId, srcType, res, amt, slotOf(targetSprite), tid)
 		print(line)
 		fileLog(line)
 	end
@@ -1541,7 +1546,7 @@ local function secSet()
 	local v = dataView()
 	if v == "cur" then
 		if not battle.active then return nil, 0, 0 end
-		return battle.sec, battle.maxSec, math.max(1, (battle.lastTick - battle.startTick) / 30)
+		return battle.sec, battle.maxSec, math.max(1, (battle.lastTick - battle.startTick) / TICKS_PER_SEC)
 	elseif v == "last" then
 		return lastSec, lastMaxSec, lastDuration
 	end
@@ -1610,29 +1615,34 @@ local function rebuildOrder()
 	orderAt = nowTicks()
 end
 
--- 每秒 6 秒滑窗的输出峰值（同一套时钟：30 tick = 1 秒，6 秒 = 一轮）
-local function peak6For(tag)
+-- 轮伤（DPR）：一轮 = 6 秒 = ROUND_SEC 个 1 秒桶。
+-- 用 DPR 而不是 DPS 是因为秒级波动太大，一轮才是一击/一轮动作的实际节拍。
+-- 「峰」= 最猛的完整一轮打出的伤害（不满一轮时整场当一轮）；
+-- 「均」= 总输出 ÷ 轮数，轮数 = 时长/6，最少算 1 轮（不打折扣外推）。
+local function roundsOf(dur)
+	if not dur or dur <= 0 then return 0 end
+	local r = dur / ROUND_SEC
+	if r < 1 then r = 1 end
+	return r
+end
+
+-- 队伍合计的桶总量：与曲线 / 峰值同一口径（含「记在主人头上」的召唤物输出）
+local function teamSecTotal()
 	local map, maxSec = secSet()
 	if not map then return 0 end
-	local b = map[tag]
-	if not b then return 0 end
-	local win, best = 0, 0
-	for s = 0, maxSec do
-		win = win + (b[s] or 0)
-		if s >= 6 then win = win - (b[s - 6] or 0) end
-		if win > best then best = win end
+	local t = 0
+	for i = 0, SLOT_COUNT - 1 do
+		local info = slotInfo[i]
+		local b = info and map[info.tag]
+		if b then
+			for s = 0, maxSec do t = t + (b[s] or 0) end
+		end
 	end
-	return best
+	return t
 end
 
-local function avgDpsFor(tag)
-	local _, _, dur = secSet()
-	if not dur or dur <= 0 then return 0 end
-	return rowTotal(tag) / dur
-end
-
--- 队伍合计的 6 秒峰值：先把所有队员的同一秒相加，再滑窗
-local function teamPeak6()
+-- 队伍最猛的一轮：先把所有队员同一秒加起来，再看完整 6 秒窗口的和
+local function teamPeakDpr()
 	local map, maxSec = secSet()
 	if not map then return 0 end
 	local win, best = 0, 0
@@ -1643,13 +1653,24 @@ local function teamPeak6()
 			local b = info and map[info.tag]
 			if b then
 				sum = sum + (b[s] or 0)
-				if s >= 6 then old = old + (b[s - 6] or 0) end
+				if s >= ROUND_SEC then old = old + (b[s - ROUND_SEC] or 0) end
 			end
 		end
 		win = win + sum - old
-		if win > best then best = win end
+		if s >= ROUND_SEC - 1 and win > best then best = win end
 	end
+	if best <= 0 then best = teamSecTotal() end   -- 战斗不满一轮
 	return best
+end
+
+-- 队伍平均每轮输出：优先用桶总量（含召唤物），没有曲线时退回成员行合计
+local function teamAvgDpr()
+	local _, _, dur = secSet()
+	local r = roundsOf(dur)
+	if r <= 0 then return 0 end
+	local total = teamSecTotal()
+	if total <= 0 then total = partyRowTotal(select(1, viewSet())) end
+	return total / r
 end
 
 local function focusInfo()
@@ -1686,7 +1707,7 @@ local function rebuildTypes()
 end
 
 ------------------------------------------------------------
--- DPS 曲线：60 根 template 柱子（横轴时间，纵轴该段输出）
+-- 曲线：60 根 template 柱子（横轴时间，纵轴该段的每轮伤害 DPR）
 -- 注入 EEex_Menu_InjectTemplateInstance，更新 EEex_Menu_SetTemplateArea
 -- （内部 Infinity_SetArea，按 templateName + instanceId 找 item）。
 -- 柱高 0 = 不可见，所以其它视图下不用额外隐藏。
@@ -1732,7 +1753,7 @@ local function graphUpdate()
 		if span < 1 then span = 1 end
 	end
 
-	-- 先算每根柱子的平均 DPS，拿到峰值再归一化高度
+	-- 先算每根柱子这一段的「每轮伤害」，拿到峰值再归一化高度
 	local peak = 0
 	for i = 0, GRAPH_BARS - 1 do
 		local v, n = 0, 0
@@ -1747,7 +1768,7 @@ local function graphUpdate()
 				end
 			end
 		end
-		if n > 0 then v = v / n end
+		if n > 0 then v = v * ROUND_SEC / n end
 		graphVals[i] = v
 		if v > peak then peak = v end
 	end
@@ -1853,31 +1874,30 @@ function gsCombatStats_PanelTitle()
 	if gscs.view == "graph" then
 		if gscs.fontProbeOn then return "字体探针 · F11 关闭" end
 		graphUpdate()
-		local _, _, dur = secSet()
+		local _, maxSec, dur = secSet()
 		if not dur or dur <= 0 then return label .. " · 无战斗" end
-		local gRows = select(1, viewSet())
 		return string.format("%s · 峰 %d 均 %d · 每柱 %d 秒", label,
-			math.floor(teamPeak6() + 0.5),
-			math.floor(partyRowTotal(gRows) / math.max(1, dur) + 0.5),
-			math.max(1, math.ceil(dur / GRAPH_BARS)))
+			math.floor(teamPeakDpr() + 0.5),
+			math.floor(teamAvgDpr() + 0.5),
+			math.max(1, math.ceil(((maxSec or 0) + 1) / GRAPH_BARS)))
 	end
 
 	local rows = select(1, viewSet())
 	if gscs.view == "cur" then
 		if not battle.active then return label .. " · 无战斗" end
-		local secs = math.floor(math.max(0, battle.lastTick - battle.startTick) / 30)
-		return string.format("%s · %d 秒 · %d 事件 · DPS 峰 %d 均 %d",
+		local secs = math.floor(math.max(0, battle.lastTick - battle.startTick) / TICKS_PER_SEC)
+		return string.format("%s · %d 秒 · %d 事件 · DPR 峰 %d 均 %d",
 			label, secs, battle.events,
-			math.floor(teamPeak6() + 0.5),
-			math.floor(partyRowTotal(rows) / math.max(1, secs) + 0.5))
+			math.floor(teamPeakDpr() + 0.5),
+			math.floor(teamAvgDpr() + 0.5))
 	end
 	if gscs.view == "last" then
 		local _, _, dur = secSet()
 		local secs = math.max(1, math.floor(dur + 0.5))
-		return string.format("%s · %d 秒 · DPS 峰 %d 均 %d",
+		return string.format("%s · %d 秒 · DPR 峰 %d 均 %d",
 			label, secs,
-			math.floor(teamPeak6() + 0.5),
-			math.floor(partyRowTotal(rows) / secs + 0.5))
+			math.floor(teamPeakDpr() + 0.5),
+			math.floor(teamAvgDpr() + 0.5))
 	end
 	return label
 end
@@ -1887,8 +1907,8 @@ function gsCombatStats_PanelFooter()
 		if gscs.fontProbeOn then return FONT_PROBE_TEXT end
 		local _, _, dur = secSet()
 		if not dur or dur <= 0 then return "曲线：切到「本场」或「上一场」" end
-		return string.format("纵轴 队伍 DPS · 横轴 0–%d 秒 · 每柱约 %d 秒",
-			math.floor(dur + 0.5), math.max(1, math.ceil(dur / GRAPH_BARS)))
+		return string.format("纵轴 队伍 DPR（每 %d 秒一轮）· 横轴 0–%d 秒 · 每柱约 %d 秒",
+			ROUND_SEC, math.floor(dur + 0.5), math.max(1, math.ceil(dur / GRAPH_BARS)))
 	end
 	if gscs.view == "type" then
 		local info = focusInfo()
@@ -2361,7 +2381,7 @@ else
 end
 
 -- TODO（阶段 2/3）
---   * 面板：tooltip 明细 / 拦截页 / 面板内清空本场（排序、下钻、DPS、曲线已做）
+--   * 面板：tooltip 明细 / 拦截页 / 面板内清空本场（排序、下钻、DPR、曲线已做）
 --   * 进战斗自动清零的开关
 --   * Part 2：判定层已有（NERF_ENABLED 默认 false，DRYRUN 默认 true）；
 --     等真实战斗的 NERF 日志校准阈值后，再关 DRYRUN 开真削
