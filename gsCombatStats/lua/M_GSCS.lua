@@ -15,7 +15,7 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.9.1-stage1"
+gscs.VERSION = "0.10.0-stage1"
 
 -- 开关
 gscs.DEBUG_DAMAGE = false   -- 每条伤害打一行（阶段 0 的诊断用，平时关）
@@ -1271,6 +1271,210 @@ function gsCombatStats_GetStats()
 	}
 end
 
+------------------------------------------------------------
+-- 面板（.menu）：一个页面 + 三个视图（累计 / 本场 / 上一场）
+-- 加载：EEex_Menu_LoadFile("gscsui") 必须在 UI 主文件加载完成后调；
+-- 显示：Infinity_PushMenu 传的是 .menu 里的 name，不是文件名。
+------------------------------------------------------------
+local PANEL_NAME = "GSCS_Menu"
+local PANEL_RESREF = "gscsui"
+local VIEW_LABEL = { acc = "累计", cur = "本场", last = "上一场" }
+gscs.view = "acc"
+gscs.panelOpen = false
+local panelRefreshedAt = 0
+
+local function viewSet()
+	if gscs.view == "cur" then
+		return cur, curTaken, curTakenSummon, curHeal, curHealRecv, curSummon
+	elseif gscs.view == "last" then
+		return last, lastTaken, lastTakenSummon, lastHeal, lastHealRecv, lastSummon
+	end
+	return acc, accTaken, accTakenSummon, accHeal, accHealRecv, accSummon
+end
+
+-- 只统计「当前在队」的人：离队者的行还在内存里，但不该出现在面板
+local function partyRowTotal(rows)
+	local total = 0
+	for i = 0, SLOT_COUNT - 1 do
+		local info = slotInfo[i]
+		local row = info and rows[info.tag]
+		if row then
+			for t = 1, TYPE_COUNT do total = total + row[t] end
+		end
+	end
+	return total
+end
+
+-- 面板不缓存 tag：只按槽位查 slotInfo（tag 在 refreshTeam 时已经算好）
+local function panelInfo(i)
+	return slotInfo[i]
+end
+
+function gsCombatStats_PanelHas(i)
+	return panelInfo(i) ~= nil
+end
+
+function gsCombatStats_PanelName(i)
+	local info = panelInfo(i)
+	if not info then return "" end
+	return displayNameOf(info.sprite)
+end
+
+function gsCombatStats_PanelOut(i)
+	local info = panelInfo(i)
+	if not info then return "" end
+	local rows = select(1, viewSet())
+	local row = rows[info.tag]
+	if not row then return "0" end
+	local total = 0
+	for t = 1, TYPE_COUNT do total = total + row[t] end
+	return tostring(total)
+end
+
+function gsCombatStats_PanelTaken(i)
+	local info = panelInfo(i)
+	if not info then return "" end
+	local _, taken, takenSummon = viewSet()
+	local k = taken[info.tag]
+	local p = k and k[1] or 0
+	local m = k and k[2] or 0
+	local s = takenSummon[info.tag] or 0
+	return p .. " / " .. m .. " / " .. s
+end
+
+function gsCombatStats_PanelHeal(i)
+	local info = panelInfo(i)
+	if not info then return "" end
+	local _, _, _, heal, recv = viewSet()
+	local h = heal[info.tag]
+	return (h and h[1] or 0) .. " / " .. (h and h[2] or 0) .. " / " .. (recv[info.tag] or 0)
+end
+
+function gsCombatStats_PanelTitle()
+	local label = VIEW_LABEL[gscs.view] or "?"
+	-- 会话已销毁（退出到主菜单）时不能碰引擎对象，否则面板还会被画一帧就崩
+	if not meta.loaded then return label end
+	-- 每帧都会求值：队伍扫描限到 1 秒一次，避免 24 个 text lua 各扫一遍
+	local now = nowTicks()
+	if now - panelRefreshedAt >= 30 then
+		panelRefreshedAt = now
+		refreshTeam()
+	end
+	if gscs.view == "cur" then
+		if not battle.active then return label .. " · 无战斗" end
+		local secs = math.floor(math.max(0, battle.lastTick - battle.startTick) / 30)
+		return string.format("%s · %d 秒 · %d 事件", label, secs, battle.events)
+	end
+	return label
+end
+
+function gsCombatStats_PanelFooter()
+	local rows, _, _, _, _, sum = viewSet()
+	local summon = 0
+	if sum then
+		for t = 1, TYPE_COUNT do summon = summon + (sum[t] or 0) end
+	end
+	return string.format("队伍输出 %d · 召唤物 %d", partyRowTotal(rows), summon)
+end
+
+function gsCombatStats_SetView(v)
+	if VIEW_LABEL[v] then gscs.view = v end
+	return ""
+end
+
+function gsCombatStats_CycleView()
+	if gscs.view == "acc" then
+		gscs.view = "cur"
+	elseif gscs.view == "cur" then
+		gscs.view = "last"
+	else
+		gscs.view = "acc"
+	end
+	return ""
+end
+
+local function panelOnStack()
+	if type(Infinity_IsMenuOnStack) == "function" then
+		local ok, on = pcall(Infinity_IsMenuOnStack, PANEL_NAME)
+		if ok then return on == true or on == 1 end
+	end
+	return gscs.panelOpen
+end
+
+function gsCombatStats_PanelIsOpen()
+	return panelOnStack()
+end
+
+function gsCombatStats_PanelOpen()
+	if not gscs.menuLoaded then
+		print("[gscs] 面板未加载（EEex_Menu_LoadFile 失败？），F8 无效")
+		return ""
+	end
+	if type(Infinity_PushMenu) ~= "function" then return "" end
+	if panelOnStack() then return "" end
+	panelRefreshedAt = 0   -- 下一次求值立刻刷新队伍
+	pcall(Infinity_PushMenu, PANEL_NAME)
+	gscs.panelOpen = true
+	return ""
+end
+
+function gsCombatStats_PanelClose()
+	gscs.panelOpen = false
+	if type(Infinity_PopMenu) == "function" then
+		pcall(Infinity_PopMenu, PANEL_NAME)
+	end
+	return ""
+end
+
+-- 退出到主菜单 / 读档 / 关游戏时调用：引擎已经清掉会话，但菜单栈还留着，
+-- 面板会挂在主菜单上，下次进游戏点一下就崩。所以先把它弹掉再放掉状态。
+function gsCombatStats_PanelForceClose(reason)
+	local wasOpen = panelOnStack()
+	if wasOpen and type(Infinity_PopMenu) == "function" then
+		local ok, err = pcall(Infinity_PopMenu, PANEL_NAME)
+		if not ok then print("[gscs] 强制收起面板失败：" .. tostring(err)) end
+	end
+	gscs.panelOpen = false
+	panelRefreshedAt = 0
+	if wasOpen then
+		note("[gscs] 会话结束：收起面板（" .. tostring(reason) .. "）")
+	end
+	return wasOpen
+end
+
+function gsCombatStats_PanelToggle()
+	if panelOnStack() then return gsCombatStats_PanelClose() end
+	return gsCombatStats_PanelOpen()
+end
+
+-- 把面板绑到父 HUD 的 onClose（EEex 自己的 B3EffMen / buffbot 都是这个写法）：
+-- HUD 一收（回主菜单、换界面）就立刻收面板，比 AddDestroyedListener 早，
+-- 也不会把残栈留给下一次进游戏。onOpen 不自动开面板（仍由 F8 决定）。
+local actionbarOnCloseWrapper = nil
+
+function gsCombatStats_HookActionbarClose()
+	if type(EEex_Menu_Find) ~= "function"
+		or type(EEex_Menu_GetItemFunction) ~= "function"
+		or type(EEex_Menu_SetItemFunction) ~= "function" then
+		return false
+	end
+	local menu = EEex_Menu_Find("WORLD_ACTIONBAR")
+	if not menu or not menu.reference_onClose then return false end
+
+	local current = EEex_Menu_GetItemFunction(menu.reference_onClose)
+	-- 同一次 UI 载入里被调用两次时不要重复包（链会越套越长）
+	if actionbarOnCloseWrapper and current == actionbarOnCloseWrapper then return true end
+
+	local old = type(current) == "function" and current or function() end
+	actionbarOnCloseWrapper = function()
+		-- 先收自己的，再让 HUD 走原逻辑（顺序与 buffbot 一致）
+		pcall(gsCombatStats_PanelForceClose, "actionbar close")
+		return old()
+	end
+	EEex_Menu_SetItemFunction(menu.reference_onClose, actionbarOnCloseWrapper)
+	return true
+end
+
 local function fmtRow(row)
 	if not row then return "-" end
 	local parts = {}
@@ -1428,24 +1632,48 @@ local function activateGate()
 end
 
 ------------------------------------------------------------
--- 会话销毁（回主菜单/退游戏）：内存里的累计清空，下次进游戏重新从 GAM 读
+-- 会话销毁（回主菜单/退游戏/读档）：
+-- 先把面板从菜单栈上摘下来（否则会挂在主菜单上，下次进游戏点一下就崩），
+-- 再清内存；下次进游戏重新从 GAM 读。
 ------------------------------------------------------------
 if type(EEex_GameState_AddDestroyedListener) == "function" then
 	EEex_GameState_AddDestroyedListener(function()
+		local ok, err = pcall(gsCombatStats_PanelForceClose, "destroyed")
+		if not ok then print("[gscs] 会话销毁收面板出错：" .. tostring(err)) end
 		resetMemory()
 		slotInfo = {}
 		teamTags = {}
 	end)
 end
 
+-- 新会话初始化：上一次如果异常退出、面板还挂在栈上，这里再兜一次
+if type(EEex_GameState_AddInitializedListener) == "function" then
+	EEex_GameState_AddInitializedListener(function()
+		local ok = pcall(function()
+			if type(Infinity_IsMenuOnStack) == "function"
+				and type(Infinity_PopMenu) == "function" then
+				local on = Infinity_IsMenuOnStack(PANEL_NAME)
+				if on == true or on == 1 then Infinity_PopMenu(PANEL_NAME) end
+			end
+		end)
+		gscs.panelOpen = false
+		panelRefreshedAt = 0
+		if not ok then print("[gscs] 初始化清面板栈失败（忽略）") end
+	end)
+end
+
 ------------------------------------------------------------
 -- F9 打印快照 / F10 手动安装治疗钩子
 ------------------------------------------------------------
+local F8 = (SDL_Keycode and SDL_Keycode.SDLK_F8) or 0x40000041
 local F9 = (SDL_Keycode and SDL_Keycode.SDLK_F9) or 0x40000042
 local F10 = (SDL_Keycode and SDL_Keycode.SDLK_F10) or 0x40000043
 if type(EEex_Key_AddPressedListener) == "function" then
 	EEex_Key_AddPressedListener(function(key)
-		if key == F9 then
+		if key == F8 then
+			local ok, err = pcall(gsCombatStats_PanelToggle)
+			if not ok then print("[gscs] 面板开关出错：" .. tostring(err)) end
+		elseif key == F9 then
 			local ok, err = pcall(gsCombatStats_Dump)
 			if not ok then print("[gscs] Dump 出错：" .. tostring(err)) end
 		elseif key == F10 then
@@ -1473,6 +1701,24 @@ if type(EEex_Menu_AddAfterMainFileLoadedListener) == "function" then
 			else
 				installHealHook()
 			end
+		end
+
+		-- 面板：.menu 放进 override 不会自动加载，必须在这里交给引擎
+		if type(EEex_Menu_LoadFile) == "function" then
+			local ok, err = pcall(EEex_Menu_LoadFile, PANEL_RESREF)
+			gscs.menuLoaded = ok == true
+			note("[gscs] 面板注册 " .. PANEL_RESREF .. " -> " .. tostring(ok)
+				.. (ok and "" or ("：" .. tostring(err))))
+		else
+			gscs.menuLoaded = false
+			note("[gscs] 缺少 EEex_Menu_LoadFile，面板不可用")
+		end
+
+		-- 挂 WORLD_ACTIONBAR 的 onClose：HUD 收起时同步收面板
+		if gsCombatStats_HookActionbarClose() then
+			note("[gscs] 已挂 WORLD_ACTIONBAR.onClose")
+		else
+			note("[gscs] 未挂上 WORLD_ACTIONBAR.onClose（菜单 API 不可用）")
 		end
 	end)
 else

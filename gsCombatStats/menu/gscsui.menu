@@ -1,0 +1,398 @@
+-----------------------
+-- gsCombatStats · 战斗统计面板（初版）
+-- 一个页面：队员 × 输出合计 / 承伤（物理·非物理·召唤物）/ 治疗（给队伍·其他·被治疗）
+-- 视图由底部三个按钮切换：累计 / 本场 / 上一场
+-- 注意：enabled lua false = 整行不画；不要拿它做置灰（这里也没有需要置灰的行）
+-----------------------
+
+menu
+{
+	name "GSCS_Menu"
+	ignoreesc
+
+	-- 全屏透明层（让引擎在面板外也能正常恢复光标，参照 c4mksp.menu）
+	label
+	{
+		area 0 0 2147483647 2147483647
+		enabled true
+	}
+
+	-- 面板背景：rectangle 索引只用 0–4，写 5 画不出来
+	label
+	{
+		name "GSCS_Bg"
+		area 120 130 800 360
+		enabled true
+		rectangle 0
+		rectangle opacity 1000
+	}
+
+	label
+	{
+		area 140 142 340 28
+		enabled true
+		text "战斗统计"
+		text point 18
+		text align left center
+		text color 255 255 255 255
+	}
+
+	-- 右上：当前视图 + 战斗信息（给关闭按钮让出右侧 130px）
+	label
+	{
+		area 470 142 300 28
+		enabled true
+		text lua "gsCombatStats_PanelTitle()"
+		text point 14
+		text align right center
+		text color 220 200 160 255
+	}
+
+	--------------- 列头 ---------------
+
+	label
+	{
+		area 140 184 170 22
+		enabled true
+		text "队员"
+		text point 14
+		text align left center
+		text color 220 200 160 255
+	}
+
+	label
+	{
+		area 316 184 90 22
+		enabled true
+		text "输出"
+		text point 14
+		text align right center
+		text color 220 200 160 255
+	}
+
+	label
+	{
+		area 420 184 180 22
+		enabled true
+		text "承伤 物理/非物/召唤"
+		text point 12
+		text align center center
+		text color 220 200 160 255
+	}
+
+	label
+	{
+		area 610 184 170 22
+		enabled true
+		text "治疗 队/其他/被治"
+		text point 12
+		text align center center
+		text color 220 200 160 255
+	}
+
+	--------------- 队员行（固定 6 行，空位整行不画）---------------
+
+	text
+	{
+		area 140 212 170 28
+		enabled true
+		text lua "gsCombatStats_PanelName(0)"
+		text point 15
+		text align left center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 316 212 90 28
+		enabled true
+		text lua "gsCombatStats_PanelOut(0)"
+		text point 15
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 420 212 180 28
+		enabled true
+		text lua "gsCombatStats_PanelTaken(0)"
+		text point 15
+		text align center center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 610 212 170 28
+		enabled true
+		text lua "gsCombatStats_PanelHeal(0)"
+		text point 15
+		text align center center
+		text color 255 255 255 255
+	}
+
+	text
+	{
+		area 140 244 170 28
+		enabled true
+		text lua "gsCombatStats_PanelName(1)"
+		text point 15
+		text align left center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 316 244 90 28
+		enabled true
+		text lua "gsCombatStats_PanelOut(1)"
+		text point 15
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 420 244 180 28
+		enabled true
+		text lua "gsCombatStats_PanelTaken(1)"
+		text point 15
+		text align center center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 610 244 170 28
+		enabled true
+		text lua "gsCombatStats_PanelHeal(1)"
+		text point 15
+		text align center center
+		text color 255 255 255 255
+	}
+
+	text
+	{
+		area 140 276 170 28
+		enabled true
+		text lua "gsCombatStats_PanelName(2)"
+		text point 15
+		text align left center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 316 276 90 28
+		enabled true
+		text lua "gsCombatStats_PanelOut(2)"
+		text point 15
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 420 276 180 28
+		enabled true
+		text lua "gsCombatStats_PanelTaken(2)"
+		text point 15
+		text align center center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 610 276 170 28
+		enabled true
+		text lua "gsCombatStats_PanelHeal(2)"
+		text point 15
+		text align center center
+		text color 255 255 255 255
+	}
+
+	text
+	{
+		area 140 308 170 28
+		enabled true
+		text lua "gsCombatStats_PanelName(3)"
+		text point 15
+		text align left center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 316 308 90 28
+		enabled true
+		text lua "gsCombatStats_PanelOut(3)"
+		text point 15
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 420 308 180 28
+		enabled true
+		text lua "gsCombatStats_PanelTaken(3)"
+		text point 15
+		text align center center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 610 308 170 28
+		enabled true
+		text lua "gsCombatStats_PanelHeal(3)"
+		text point 15
+		text align center center
+		text color 255 255 255 255
+	}
+
+	text
+	{
+		area 140 340 170 28
+		enabled true
+		text lua "gsCombatStats_PanelName(4)"
+		text point 15
+		text align left center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 316 340 90 28
+		enabled true
+		text lua "gsCombatStats_PanelOut(4)"
+		text point 15
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 420 340 180 28
+		enabled true
+		text lua "gsCombatStats_PanelTaken(4)"
+		text point 15
+		text align center center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 610 340 170 28
+		enabled true
+		text lua "gsCombatStats_PanelHeal(4)"
+		text point 15
+		text align center center
+		text color 255 255 255 255
+	}
+
+	text
+	{
+		area 140 372 170 28
+		enabled true
+		text lua "gsCombatStats_PanelName(5)"
+		text point 15
+		text align left center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 316 372 90 28
+		enabled true
+		text lua "gsCombatStats_PanelOut(5)"
+		text point 15
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 420 372 180 28
+		enabled true
+		text lua "gsCombatStats_PanelTaken(5)"
+		text point 15
+		text align center center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 610 372 170 28
+		enabled true
+		text lua "gsCombatStats_PanelHeal(5)"
+		text point 15
+		text align center center
+		text color 255 255 255 255
+	}
+
+	--------------- 底部：召唤物合计 + 视图按钮 ---------------
+
+	label
+	{
+		area 140 408 400 22
+		enabled true
+		text lua "gsCombatStats_PanelFooter()"
+		text point 13
+		text align left center
+		text color 200 200 200 255
+	}
+
+	text
+	{
+		area 140 434 70 24
+		enabled true
+		action "gsCombatStats_SetView('acc')"
+		actionAlt "gsCombatStats_SetView('acc')"
+		text "累计"
+		text point 14
+		text align center center
+		text color 255 255 255 255
+	}
+
+	text
+	{
+		area 214 434 70 24
+		enabled true
+		action "gsCombatStats_SetView('cur')"
+		actionAlt "gsCombatStats_SetView('cur')"
+		text "本场"
+		text point 14
+		text align center center
+		text color 255 255 255 255
+	}
+
+	text
+	{
+		area 288 434 80 24
+		enabled true
+		action "gsCombatStats_SetView('last')"
+		actionAlt "gsCombatStats_SetView('last')"
+		text "上一场"
+		text point 14
+		text align center center
+		text color 255 255 255 255
+	}
+
+	label
+	{
+		area 620 434 170 24
+		enabled true
+		text "F8 开关 · F9 控制台快照"
+		text point 11
+		text align right center
+		text color 160 160 160 255
+	}
+
+	--------------- 关闭（右上角，别放右下）---------------
+
+	label
+	{
+		name "GSCS_CloseBg"
+		area 800 138 110 30
+		enabled true
+		rectangle 1
+		rectangle opacity 1000
+	}
+
+	text
+	{
+		name "GSCS_Close"
+		area 800 138 110 30
+		enabled true
+		action "gsCombatStats_PanelClose()"
+		actionAlt "gsCombatStats_PanelClose()"
+		text "关闭"
+		text point 15
+		text align center center
+		text color 255 255 255 255
+	}
+}

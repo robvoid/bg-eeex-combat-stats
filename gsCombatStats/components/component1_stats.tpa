@@ -12,5 +12,6 @@
 // EEex 会在读表时覆盖函数名（闸门仍开着）：统计不受影响，打断改由对方判定。
 
 COPY ~gsCombatStats/lua/M_GSCS.lua~ ~override~
+COPY ~gsCombatStats/menu/gscsui.menu~ ~override~
 
-PRINT ~[gsCombatStats] 组件1：已放入 override/M_GSCS.lua（阶段 0，只记日志不改数值）~
+PRINT ~[gsCombatStats] 组件1：已放入 override/M_GSCS.lua + override/gscsui.menu（阶段 1，F8 开面板 / F9 快照）~

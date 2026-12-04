@@ -864,6 +864,21 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/30)`；只统计有伤害的
 离队者的行仍然留在内存/GAM 里（回队继续累加），只是不显示。
 「上一场」也做同样的过滤——累加按身份，展示才按队伍，两件事分开。
 
+**已落地（0.10.0 初版）**：单页 + 三个视图按钮（累计 / 本场 / 上一场），**F8** 开关。
+
+| 项 | 做法 |
+|---|---|
+| `.menu` | `gsCombatStats/menu/gscsui.menu`，menu name `GSCS_Menu`；安装只做 `COPY ~override` |
+| 注册 | 运行期在 `EEex_Menu_AddAfterMainFileLoadedListener` 回调里 `EEex_Menu_LoadFile("gscsui")`；**`.menu` 放进 override 不会自动加载**，`M_*.lua` 顶层也不能调引擎函数 |
+| 打开 | `Infinity_PushMenu("GSCS_Menu")`（参数是 .menu 里的 `name`，不是文件名）；关闭用 `Infinity_PopMenu`，右上角按钮 |
+| 布局 | 800×360（`120 130` 起）：队员 ｜ 输出合计 ｜ 承伤 `物理 / 非物 / 召唤` ｜ 治疗 `队 / 其他 / 被治`；底部显示队伍/召唤物输出合计 |
+| 数据 | `gsCombatStats_PanelName/Out/Taken/Heal(i)` 由 `text lua` 逐帧求值；空位返回空串（不用 `enabled lua`，避开未验证语法） |
+| 频率 | 队伍扫描限 1 秒一次（`PanelTitle()` 里节流），否则 24 个元素各扫一遍；整页 ≈27 个元素，成本远低于卡顿阈值 |
+| 状态判断 | `Infinity_IsMenuOnStack` 优先，本地 `gscs.panelOpen` 只做回退 |
+| **会话结束** | 三层：① 挂 `WORLD_ACTIONBAR` 的 `onClose`（`EEex_Menu_Find` + `Get/SetItemFunction`，先收面板再调原回调）——HUD 一收就跟着收，最早；② `EEex_GameState_AddDestroyedListener` 里 `Infinity_PopMenu` 兜底；③ `EEex_GameState_AddInitializedListener` 清新会话脏栈。面板函数在 `meta.loaded == false` 时不碰任何引擎对象 |
+
+**尚未做**：排序、按伤害类型下钻、tooltip 明细、拦截页、面板内清空本场。
+
 实现：`.menu` + `text lua`，`enabled` 里做 4~10 Hz 限频刷新（buffbot 的注释在
 `BuffBot.menu:30-40`，限频实现 `BfBotExe.lua:2316-2330`）。打开方式：actionbar 旁按钮
 （buffbot 的 companion menu 做法）或热键 `EEex_Key_AddPressedListener`（`EEex.md:2338`）。
@@ -1017,7 +1032,7 @@ end
 |---|---|---|
 | 0 | 只观察：接钩子、把每次伤害打成一行日志（`sourceType` / `sourceRes` / `mode` / raw / HP差） | 确认字段与口径，收集真实数据；**顺带确定 3.2 的「无来源」判据是否成立** |
 | 1 | Part 1 统计本体：队员×15 类累计 + 承伤两桶 + 召唤物 + 本场 + 上一场 + 落盘 | 统计可用（面板留到 1.5） |
-| 1.5 | 面板（累计 / 上一场 / 拦截三页） | 游戏内可查 |
+| 1.5 | 面板（累计 / 上一场 / 拦截三页） | 0.10.0 出**初版单页 + 三视图**（F8）；排序/下钻/tooltip/拦截页未做 |
 | 1.6 | 治疗（提供者 2 桶 + 被治疗，见 2.2.2） | 汇编钩子已装；0.8.2 起默认入账（`HEAL_ACCOUNT=true`），无来源的再生类自愈只计数不入账 |
 | 2 | Part 2 **观察模式**：只记录「会削成什么」 | 用真实战斗校准阈值/白名单 |
 | 3 | Part 2 真削：R1 白名单 + R2 归一 + R3 上限 | 平衡修正上线 |

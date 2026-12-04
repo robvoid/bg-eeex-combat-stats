@@ -70,8 +70,30 @@ EEex_Sprite_Hook_OnLoadConcentrationCheckMode = function() end
 
 local listeners = {}
 EEex_Menu_AddAfterMainFileLoadedListener = function(fn) listeners.ui = fn end
+
+local G_menusLoaded = {}
+function EEex_Menu_LoadFile(resref)
+	G_menusLoaded[#G_menusLoaded + 1] = resref
+	return true
+end
+local G_panelStack = {}
+function Infinity_PushMenu(name) G_panelStack[name] = true return true end
+function Infinity_PopMenu(name) G_panelStack[name] = nil return true end
+function Infinity_IsMenuOnStack(name) return G_panelStack[name] == true end
+
+-- WORLD_ACTIONBAR 的 onClose 链（验证「HUD 收起 → 面板跟着收」）
+local G_actionbarClosed = 0
+local G_actionbarMenu = { reference_onClose = {} }
+G_actionbarMenu.reference_onClose.fn = function() G_actionbarClosed = G_actionbarClosed + 1 end
+function EEex_Menu_Find(name)
+	if name == "WORLD_ACTIONBAR" then return G_actionbarMenu end
+	return nil
+end
+function EEex_Menu_GetItemFunction(ref) return ref.fn end
+function EEex_Menu_SetItemFunction(ref, fn) ref.fn = fn end
 EEex_Key_AddPressedListener = function(fn) listeners.key = fn end
 EEex_GameState_AddDestroyedListener = function(fn) listeners.destroyed = fn end
+EEex_GameState_AddInitializedListener = function(fn) listeners.initialized = fn end
 
 -- 治疗钩子用到的底层 API：桩只验证「先探死区、再装入口、再装出口」
 local jitPatches = {}
@@ -127,6 +149,7 @@ local gs = gsCombatStats
 assert(gs.installed == true, "钩子未安装")
 assert(gs.gateActive == true, "闸门未打开")
 assert(gs.gameVersion == "2.7", "伤害钩子路径也应识别版本指纹，实际 " .. tostring(gs.gameVersion))
+assert(G_menusLoaded[1] == "gscsui", "应在 UI 载入后注册 gscsui.menu")
 assert(gs.SCHEMA == 3, "schema 应为 3（按 EEex UUID 记账）")
 assert(gs.healHookActive == true, "治疗钩子未安装（签名应匹配 2.7）")
 assert(gs.healVersion == "2.7", "版本指纹应识别为 2.7，实际 " .. tostring(gs.healVersion))
@@ -546,6 +569,63 @@ expect("快照含召唤物承伤", has("slot0 tag=u11: phys=0 magic=0 | 召唤�
 expect("快照含治疗提供", has("| 治疗 队伍=35 其他=10 受到=0"))
 expect("快照含被治疗", has("slot1 tag=u13: phys=12 magic=9 | 召唤物承伤=0 | 治疗 队伍=0 其他=0 受到=35"))
 expect("快照含会话治疗数", has("heal="))
+
+------------------------------------------------------------
+-- 10b) 面板（初版）：行数据 / 视图切换 / 开关
+------------------------------------------------------------
+local st = S()
+local sumAcc = 0
+for t = 1, 15 do sumAcc = sumAcc + (st.acc["u11"][t] or 0) end
+expect("面板：0 号位有行", gsCombatStats_PanelHas(0) == true)
+expect("面板：5 号位空", gsCombatStats_PanelHas(5) == false)
+expect("面板：名字", gsCombatStats_PanelName(0) == "贾希拉", tostring(gsCombatStats_PanelName(0)))
+expect("面板：输出=累计合计", gsCombatStats_PanelOut(0) == tostring(sumAcc),
+	tostring(gsCombatStats_PanelOut(0)) .. " vs " .. tostring(sumAcc))
+expect("面板：承伤", gsCombatStats_PanelTaken(1) == "12 / 9 / 0", tostring(gsCombatStats_PanelTaken(1)))
+expect("面板：召唤物承伤", gsCombatStats_PanelTaken(0) == "0 / 0 / 12", tostring(gsCombatStats_PanelTaken(0)))
+expect("面板：治疗", gsCombatStats_PanelHeal(0) == "35 / 10 / 0", tostring(gsCombatStats_PanelHeal(0)))
+expect("面板：被治疗", gsCombatStats_PanelHeal(1) == "0 / 0 / 35", tostring(gsCombatStats_PanelHeal(1)))
+expect("面板：累计标题", gsCombatStats_PanelTitle():find("累计") ~= nil, tostring(gsCombatStats_PanelTitle()))
+
+gsCombatStats_SetView("cur")
+expect("面板：本场标题", gsCombatStats_PanelTitle():find("本场") ~= nil, tostring(gsCombatStats_PanelTitle()))
+local sumCur = 0
+for t = 1, 15 do sumCur = sumCur + (st.cur["u11"][t] or 0) end
+expect("面板：本场输出", gsCombatStats_PanelOut(0) == tostring(sumCur),
+	tostring(gsCombatStats_PanelOut(0)) .. " vs " .. tostring(sumCur))
+gsCombatStats_SetView("acc")
+
+gsCombatStats_PanelOpen()
+expect("面板：打开后在栈上", gsCombatStats_PanelIsOpen() == true)
+gsCombatStats_PanelToggle()
+expect("面板：再切换应关闭", gsCombatStats_PanelIsOpen() == false)
+
+-- 退出会话时必须把面板弹掉（否则会挂在主菜单上，下次进游戏崩）
+gsCombatStats_PanelOpen()
+expect("退出前：面板在栈上", gsCombatStats_PanelIsOpen() == true)
+listeners.destroyed()
+expect("退出会话：面板被强制收起", gsCombatStats_PanelIsOpen() == false)
+
+-- 就算上一局异常退出留了脏栈，新会话初始化也要清掉
+G_panelStack["GSCS_Menu"] = true
+listeners.initialized()
+expect("新会话：清掉遗留面板", gsCombatStats_PanelIsOpen() == false)
+
+-- HUD 的 onClose 必须能连带收起面板，且不能把原回调吃掉
+gsCombatStats_PanelOpen()
+local closedBefore = G_actionbarClosed
+G_actionbarMenu.reference_onClose.fn()
+expect("HUD 收起：面板跟着收", gsCombatStats_PanelIsOpen() == false)
+expect("HUD 收起：原 onClose 仍执行", G_actionbarClosed == closedBefore + 1,
+	tostring(G_actionbarClosed))
+
+-- 重复挂一次不能套娃（原回调只应多执行一次）
+gsCombatStats_HookActionbarClose()
+local closedBefore2 = G_actionbarClosed
+G_actionbarMenu.reference_onClose.fn()
+expect("HUD onClose 不套娃", G_actionbarClosed == closedBefore2 + 1,
+	tostring(G_actionbarClosed))
+
 G_portraits = {}
 G_members = 0
 

@@ -9,7 +9,7 @@
 > 维护「本场 / 上一场」，并**按 EEex UUID 派生的 tag** 把累计写进 GAM 全局整数（schema 3）。
 > 治疗另自装 `CGameEffectHeal::ApplyEffect` 的汇编钩子，**0.8.2 起默认入账**
 > （`srcId <= 0` 的再生类周期自愈不计）。
-> **不改任何伤害数值**；面板还没做（阶段 1.5）。
+> **不改任何伤害数值**；面板初版已可用（**F8** 开关）。
 
 ## 组件
 
@@ -40,10 +40,11 @@ gsCombatStats/
 ├── components/          安装逻辑（component1_stats.tpa / component2_balance.tpa）
 ├── lang/schinese/       文本（UTF-8）
 ├── lua/M_GSCS.lua       override 里的运行期脚本
+├── menu/gscsui.menu     统计面板（EEex 自定义 UI，运行期 EEex_Menu_LoadFile 注册）
 └── 2da/gsdmg_allow.2da  削弱白名单
 tests/
 ├── stage0_smoke.lua     阶段 0 日志桩测
-└── stage1_smoke.lua     阶段 1 统计 / 战斗边界 / 落盘桩测
+└── stage1_smoke.lua     阶段 1 统计 / 战斗边界 / 落盘 / 面板桩测
 docs/
 └── EEex_伤害统计_可行性调研.md   调研与设计（含 2.6 / 2.7 双版本核对）
 ```
@@ -123,7 +124,27 @@ docs/
   死区探针按版本登记，且写之前要求 16 字节全是 `0xCC`，否则跳过（不会盲写别的版本的代码）。
   装好后 `HEAL_ACCOUNT = true`，治疗开始入账；**但 `srcId <= 0` 的再生类周期自愈不入账**
   （实测每秒一条、满血也触发，进了「受到」就会把数字拉偏），只写日志并计入 F9 首行的 `self=`。
-- 面板、自动清零开关留到下一阶段。
+- 面板初版可用（**F8**），细节见下节；自动清零开关还没做。
+
+## 面板（初版，0.10.0）
+
+**F8** 开关。单页四列：队员 ｜ 输出合计 ｜ 承伤 `物理 / 非物 / 召唤` ｜ 治疗 `队 / 其他 / 被治`；
+底部三个按钮切换「累计 / 本场 / 上一场」，右下角显示队伍与召唤物输出合计。关闭按钮在右上角。
+
+实现要点（踩过的坑都在这）：
+
+- `.menu`（`gscsui.menu`，menu name `GSCS_Menu`）只 `COPY ~override`，**不会自动加载**；
+  运行期在 `EEex_Menu_AddAfterMainFileLoadedListener` 回调里 `EEex_Menu_LoadFile("gscsui")`。
+  `M_*.lua` 顶层调引擎函数会崩（`0xC0000005`），所有引擎调用都在回调里。
+- `Infinity_PushMenu` 传的是 `.menu` 里的 `name`，不是文件名；判断开关用 `Infinity_IsMenuOnStack`。
+- 空位行不用条件 `enabled`（未验证语法），而是让 `gsCombatStats_PanelName/Out/...` 返回空串。
+- 队伍扫描在 `gsCombatStats_PanelTitle()` 里限 1 秒一次；整页约 27 个元素逐帧求值，
+  成本远低于 EEex 的卡顿阈值。
+- 矩阵数据由 `gsCombatStats_Panel*` 一组全局函数提供，Lua 侧可单独测（桩测已覆盖行文本与视图切换）。
+- **退出会话会强制收面板**：三层保险——① 挂 `WORLD_ACTIONBAR` 的 `onClose`（`EEex_Menu_Find` +
+  `Get/SetItemFunction`），HUD 一收就跟着收；② `EEex_GameState_AddDestroyedListener` 里 `Infinity_PopMenu`；
+  ③ `AddInitializedListener` 清新会话脏栈。引擎不会自动清菜单栈，少了这些会出现
+  「面板挂在主菜单上，再进游戏就崩」。
 
 ## 阶段 0：观察日志
 
