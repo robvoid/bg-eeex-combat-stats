@@ -9,14 +9,16 @@
 > 维护「本场 / 上一场」，并**按 EEex UUID 派生的 tag** 把累计写进 GAM 全局整数（schema 3）。
 > 治疗另自装 `CGameEffectHeal::ApplyEffect` 的汇编钩子，**0.8.2 起默认入账**
 > （`srcId <= 0` 的再生类周期自愈不计）。
-> **不改任何伤害数值**；面板初版已可用（**F8** 开关）。
+> **不改任何伤害数值**；面板已可用（**F8**）：排序、类型下钻、DPS 峰值/平均、DPS 曲线。
+> Part 2 的**削弱判定层**已实现（0.11.0）：白名单 / 百分比归一 / 数值上限的
+> 「该不该改、改成什么」都能算，但 `NERF_ENABLED` 默认 `false`，装上去也不会动数值。
 
 ## 组件
 
 | # | 组件 | 内容 |
 |---|---|---|
 | 1 | 战斗伤害统计 | 1a 队伍累计（按伤害类型分类，召唤物单列，落盘到存档）；1b 本场 / 上一场（纯内存） |
-| 2 | 平衡性调整 | 百分比伤害归一、超量伤害上限、资源名白名单（默认观察模式） |
+| 2 | 平衡性调整 | 百分比伤害归一、超量伤害上限、资源名白名单（判定层已实现，`NERF_ENABLED` 默认关闭） |
 
 ## 依赖
 
@@ -44,7 +46,8 @@ gsCombatStats/
 └── 2da/gsdmg_allow.2da  削弱白名单
 tests/
 ├── stage0_smoke.lua     阶段 0 日志桩测
-└── stage1_smoke.lua     阶段 1 统计 / 战斗边界 / 落盘 / 面板桩测
+├── stage1_smoke.lua     阶段 1 统计 / 战斗边界 / 落盘 / 面板桩测
+└── stage2_smoke.lua     阶段 2 削弱判定（白名单 / 归一 / 上限 / 观察）
 docs/
 └── EEex_伤害统计_可行性调研.md   调研与设计（含 2.6 / 2.7 双版本核对）
 ```
@@ -102,6 +105,11 @@ docs/
 > 另一个更省事的办法：`EEex/loader/InfinityLoader.ini` 里有 `LogFile=`（默认空），填一个文件名就能把
 > **整个控制台输出**镜像过去，包括 EEex 自己的 `INFO: LPRINT:` 行。
 
+> **字体探针（F11）**：控制台打印块字符 `▁▂▃▄▅▆▇█`、60 个 `█`、ASCII ` .:-=+*#%@`
+> 在若干字体名 × 8/10/12/13/14 pt 下的实测宽高，同时让「曲线」视图底部那行显示同样的样例。
+> 用途：确认面板字体（思源黑体）有没有这些块字符、是否全角等宽、60 列会不会超出 620px、
+> 相邻块之间有没有缝。再按一次 F11 关掉测试行。
+
 > **累计 ≠ 本场 + 上一场**：`累计` 是写进存档的历史总和（跨战斗、跨会话），
 > 只有当这份存档里此前一场都没打过时，它才等于「本场 + 上一场」。要核对有没有重复计数，
 > 看 F9 第一行的 `battles`/`sum`：`battles` 是本次会话的场次数。
@@ -124,12 +132,25 @@ docs/
   死区探针按版本登记，且写之前要求 16 字节全是 `0xCC`，否则跳过（不会盲写别的版本的代码）。
   装好后 `HEAL_ACCOUNT = true`，治疗开始入账；**但 `srcId <= 0` 的再生类周期自愈不入账**
   （实测每秒一条、满血也触发，进了「受到」就会把数字拉偏），只写日志并计入 F9 首行的 `self=`。
-- 面板初版可用（**F8**），细节见下节；自动清零开关还没做。
+- 面板可用（**F8**）：排序 / 类型下钻 / DPS 峰值与平均 / DPS 曲线，细节见下节；
+  自动清零开关还没做。
 
-## 面板（初版，0.10.0）
+## 面板（0.11.0：数据层 + 曲线）
 
-**F8** 开关。单页四列：队员 ｜ 输出合计 ｜ 承伤 `物理 / 非物 / 召唤` ｜ 治疗 `队 / 其他 / 被治`；
-底部三个按钮切换「累计 / 本场 / 上一场」，右下角显示队伍与召唤物输出合计。关闭按钮在右上角。
+**F8** 开关。单页四列：队员 ｜ 输出合计 ｜ 承伤 `物理 / 非物 / 召唤` ｜ 治疗 `队 / 其他 / 被治`。
+
+底部按钮切五个视图：**累计 / 本场 / 上一场 / 类型 / 曲线**。
+
+| 交互 | 行为 |
+|---|---|
+| 点列头 | 按该列排序（输出 → 承伤 → 治疗 → 名字循环）；名字升序，其余降序 |
+| 点队员名（非类型视图） | 聚焦该队员并切到「类型」：Top 6 类型 + footer 里「其余 N 类合计」 |
+| 「曲线」 | 60 根柱子，横轴战斗时间、纵轴队伍 DPS；每柱是自适应时间段的平均值 |
+
+**DPS 口径**：每秒一个桶（`Infinity_GetGameTicks() / 30`，暂停冻结）；
+本场 / 上一场各自保留；「峰值」是 6 秒滑窗（1 轮 = 180 ticks）的最大值，
+「平均」= 本场总输出 ÷ 战斗秒数。累计视图没有曲线（跨场无法定义时间轴），
+标题里只显示累计总量。
 
 实现要点（踩过的坑都在这）：
 
@@ -137,14 +158,68 @@ docs/
   运行期在 `EEex_Menu_AddAfterMainFileLoadedListener` 回调里 `EEex_Menu_LoadFile("gscsui")`。
   `M_*.lua` 顶层调引擎函数会崩（`0xC0000005`），所有引擎调用都在回调里。
 - `Infinity_PushMenu` 传的是 `.menu` 里的 `name`，不是文件名；判断开关用 `Infinity_IsMenuOnStack`。
-- 空位行不用条件 `enabled`（未验证语法），而是让 `gsCombatStats_PanelName/Out/...` 返回空串。
-- 队伍扫描在 `gsCombatStats_PanelTitle()` 里限 1 秒一次；整页约 27 个元素逐帧求值，
-  成本远低于 EEex 的卡顿阈值。
-- 矩阵数据由 `gsCombatStats_Panel*` 一组全局函数提供，Lua 侧可单独测（桩测已覆盖行文本与视图切换）。
+- 空位行 / 类型视图多余行让 `gsCombatStats_PanelName/Out/...` 返回空串（不依赖条件 `enabled`）。
+- 队伍扫描、排序、类型明细都在 `gsCombatStats_PanelTitle()` 里限 1 秒一次；
+  整页约 27 个元素逐帧求值，成本远低于 EEex 的卡顿阈值。
+- 矩阵数据由 `gsCombatStats_Panel*` 一组全局函数提供，Lua 侧可单独测
+  （桩测已覆盖行文本、排序、下钻、曲线注入）。
+- **曲线**：`.menu` 里一个 `template { label { rectangle 1 } name "GSCS_Bar" }`；
+  首次进曲线视图时 `EEex_Menu_InjectTemplateInstance(菜单, 模板, i, x, y, w, h)` 注入 60 个实例，
+  之后每 0.5 秒用 `EEex_Menu_SetTemplateArea(...)` 改每根柱子的 y/h（h=0 即不可见，
+  所以其它视图不用额外隐藏）。会话销毁时只重置本地标志，不回写菜单对象。
+  **这条路只能进游戏验**：`ni` 不解析 MENU，桩测只能验证「注入了 60 个 + 每根都调用 SetArea」。
 - **退出会话会强制收面板**：三层保险——① 挂 `WORLD_ACTIONBAR` 的 `onClose`（`EEex_Menu_Find` +
   `Get/SetItemFunction`），HUD 一收就跟着收；② `EEex_GameState_AddDestroyedListener` 里 `Infinity_PopMenu`；
   ③ `AddInitializedListener` 清新会话脏栈。引擎不会自动清菜单栈，少了这些会出现
   「面板挂在主菜单上，再进游戏就崩」。
+
+### 多色折线（规划中）与块字符
+
+当前曲线是 60 根**单色**柱，画的是队伍合计。要「每人一条线 + 不同颜色」时走 sparkline 路线：
+每人一个 `text lua` 元素（各自 `text color`），输出 60 个块字符，6 行叠在同一区域。
+
+- **字体**：思源黑体（字重待测）。块字符是全角 1em 等宽，逐列严格对齐；
+  **不要用 `- | / \` 拼图**——思源黑体是比例字体，ASCII 宽度不一致，必然错位。
+- **列数上限**：全角字符 10pt 下约 10–13px/个，620px 曲线区最多 **60 列**
+  （3–5 分钟战斗 ≈ 每列 3–5 秒）。
+- **对数刻度**：块字符只有 8 级高度，线性轴会把 10 DPS 压成一两级；
+  用 `log(1+dps)` 归一，低于 `max×0.5%`（或 <1）的点不画，避免辅助职业的噪声线。
+- **字重**：Light/Thin 下相邻 `█` 之间会露 1px 缝、整行变虚线；至少 Regular，Medium 更稳。
+- 先按 **F11** 跑探针：确认字形存在、实测宽高、有没有缝，再定最终列数/字号。
+
+## 阶段 2：削弱判定层（默认关闭）
+
+组件 2 目前只做**判定**：算出「这一条该不该削、削到多少」，但不写回 effect。
+开关在 `M_GSCS.lua` 顶部：
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `gscs.NERF_ENABLED` | `false` | 总开关；关掉时连判定都不调用 |
+| `gscs.NERF_DRYRUN` | `true` | R4 观察模式：只累计 `nerfCounters`，不改 effect |
+| `gscs.NERF_ABS_CAP` | `200` | R3 绝对值上限 |
+| `gscs.NERF_HP_FACTOR` | `3` | R3 相对上限：3 × 目标最大 HP |
+| `gscs.NERF_PCT_COEF` | `1` | R2 归一系数：15% → 15×coef 点 |
+| `gscs.NERF_DEBUG` | `false` | 每次「会改」打一行 `NERF` 日志（前 50 条） |
+
+判定顺序（`gsCombatStats_NerfClassify`，纯标量入参 + 多返回值，事件里不建表；
+白名单未命中时会有一次 resref 规范化 `sub/upper`）：
+
+1. 目标不在队伍里（`slotOf(target) < 0`）→ 放过；
+2. **R1** `m_sourceRes` 命中 `gsdmg_allow.2da` → 放过；
+3. **R2** `mode ∈ {1,2,3}` → 清模式位，数值当点数（`mode 4+` 不动）；
+4. **R3** 只对「来自 effect」（有 `sourceRes` 或 `sourceType`）的伤害：
+   `cap = min(NERF_ABS_CAP, NERF_HP_FACTOR × 目标最大HP)`，先缩骰数、再夹数值；
+   基础武器伤害（含背刺）没有来源，天然跳过；
+5. **R4** `NERF_DRYRUN` → 只记 `why`（`pct` / `cap` / `pct+cap` / `weapon` / `allow`）。
+
+白名单 `gsdmg_allow.2da` 是单列 RESREF，安装时 `COPY`，其它 mod 可以 `APPEND`；
+运行期在 `install()` 里读一次（`override/` 优先），读不到就是空表，不阻断安装。
+
+> 想先观察：`NERF_ENABLED=true` + 保持 `NERF_DRYRUN=true`，
+> 日志形如 `NERF cap mode=0 amt=500->200 nd=0->0 cap=200 res=[SPPR999]`。
+> 阈值确认后再关掉 `NERF_DRYRUN` 才是真削。
+
+桩测：`tests/stage2_smoke.lua`（55 条断言，含 `APPLY` 真改写 effect 的接线）。
 
 ## 阶段 0：观察日志
 
@@ -197,9 +272,12 @@ C:\tools\lua-5.2.4_Win64_bin\lua52.exe bg-eeex-combat-stats\tests\stage0_smoke.l
 dotnet run --project scripts\luajit-host --no-build -v q -- bg-eeex-combat-stats\tests\stage0_smoke.lua
 C:\tools\lua-5.2.4_Win64_bin\lua52.exe bg-eeex-combat-stats\tests\stage1_smoke.lua
 dotnet run --project scripts\luajit-host --no-build -v q -- bg-eeex-combat-stats\tests\stage1_smoke.lua
+C:\tools\lua-5.2.4_Win64_bin\lua52.exe bg-eeex-combat-stats\tests\stage2_smoke.lua
+dotnet run --project scripts\luajit-host --no-build -v q -- bg-eeex-combat-stats\tests\stage2_smoke.lua
 ```
 
-预期：`stage0` → `ALL PASS (8 events)`；`stage1` → `ALL PASS (battles=6, events=25)`。
+预期：`stage0` → `ALL PASS (8 events)`；`stage1` → `ALL PASS (battles=6, events=25)`；
+`stage2` → `ALL PASS (55 checks)`。
 
 ## 设计要点
 

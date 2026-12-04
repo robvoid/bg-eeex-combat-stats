@@ -48,43 +48,51 @@ menu
 		text color 220 200 160 255
 	}
 
-	--------------- 列头 ---------------
+	--------------- 列头（点击切换排序：输出 → 承伤 → 治疗 → 名字）---------------
 
-	label
+	text
 	{
 		area 140 184 170 22
 		enabled true
-		text "队员"
+		action "gsCombatStats_SetSort('name')"
+		actionAlt "gsCombatStats_SetSort('name')"
+		text lua "gsCombatStats_PanelColMember()"
 		text point 14
 		text align left center
 		text color 220 200 160 255
 	}
 
-	label
+	text
 	{
 		area 316 184 90 22
 		enabled true
-		text "输出"
+		action "gsCombatStats_SetSort('out')"
+		actionAlt "gsCombatStats_SetSort('out')"
+		text lua "gsCombatStats_PanelColOut()"
 		text point 14
 		text align right center
 		text color 220 200 160 255
 	}
 
-	label
+	text
 	{
 		area 420 184 180 22
 		enabled true
-		text "承伤 物理/非物/召唤"
+		action "gsCombatStats_SetSort('taken')"
+		actionAlt "gsCombatStats_SetSort('taken')"
+		text lua "gsCombatStats_PanelColTaken()"
 		text point 12
 		text align center center
 		text color 220 200 160 255
 	}
 
-	label
+	text
 	{
 		area 610 184 170 22
 		enabled true
-		text "治疗 队/其他/被治"
+		action "gsCombatStats_SetSort('heal')"
+		actionAlt "gsCombatStats_SetSort('heal')"
+		text lua "gsCombatStats_PanelColHeal()"
 		text point 12
 		text align center center
 		text color 220 200 160 255
@@ -96,6 +104,8 @@ menu
 	{
 		area 140 212 170 28
 		enabled true
+		action "gsCombatStats_Focus(0)"
+		actionAlt "gsCombatStats_Focus(0)"
 		text lua "gsCombatStats_PanelName(0)"
 		text point 15
 		text align left center
@@ -133,6 +143,8 @@ menu
 	{
 		area 140 244 170 28
 		enabled true
+		action "gsCombatStats_Focus(1)"
+		actionAlt "gsCombatStats_Focus(1)"
 		text lua "gsCombatStats_PanelName(1)"
 		text point 15
 		text align left center
@@ -170,6 +182,8 @@ menu
 	{
 		area 140 276 170 28
 		enabled true
+		action "gsCombatStats_Focus(2)"
+		actionAlt "gsCombatStats_Focus(2)"
 		text lua "gsCombatStats_PanelName(2)"
 		text point 15
 		text align left center
@@ -207,6 +221,8 @@ menu
 	{
 		area 140 308 170 28
 		enabled true
+		action "gsCombatStats_Focus(3)"
+		actionAlt "gsCombatStats_Focus(3)"
 		text lua "gsCombatStats_PanelName(3)"
 		text point 15
 		text align left center
@@ -244,6 +260,8 @@ menu
 	{
 		area 140 340 170 28
 		enabled true
+		action "gsCombatStats_Focus(4)"
+		actionAlt "gsCombatStats_Focus(4)"
 		text lua "gsCombatStats_PanelName(4)"
 		text point 15
 		text align left center
@@ -281,6 +299,8 @@ menu
 	{
 		area 140 372 170 28
 		enabled true
+		action "gsCombatStats_Focus(5)"
+		actionAlt "gsCombatStats_Focus(5)"
 		text lua "gsCombatStats_PanelName(5)"
 		text point 15
 		text align left center
@@ -362,6 +382,30 @@ menu
 		text color 255 255 255 255
 	}
 
+	text
+	{
+		area 374 434 70 24
+		enabled true
+		action "gsCombatStats_SetView('type')"
+		actionAlt "gsCombatStats_SetView('type')"
+		text "类型"
+		text point 14
+		text align center center
+		text color 255 255 255 255
+	}
+
+	text
+	{
+		area 450 434 70 24
+		enabled true
+		action "gsCombatStats_SetView('graph')"
+		actionAlt "gsCombatStats_SetView('graph')"
+		text "曲线"
+		text point 14
+		text align center center
+		text color 255 255 255 255
+	}
+
 	label
 	{
 		area 620 434 170 24
@@ -394,5 +438,20 @@ menu
 		text point 15
 		text align center center
 		text color 255 255 255 255
+	}
+
+	--------------- DPS 曲线柱子（运行期注入 60 个实例，高度=该段时间输出）---------------
+	-- 注入：EEex_Menu_InjectTemplateInstance("GSCS_Menu", "GSCS_Bar", i, x, y, w, h)
+	-- 更新：EEex_Menu_SetTemplateArea(...)；h=0 时不可见
+
+	template
+	{
+		label
+		{
+			enabled true
+			rectangle 1
+			rectangle opacity 1000
+		}
+		name "GSCS_Bar"
 	}
 }

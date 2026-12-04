@@ -91,6 +91,20 @@ function EEex_Menu_Find(name)
 end
 function EEex_Menu_GetItemFunction(ref) return ref.fn end
 function EEex_Menu_SetItemFunction(ref, fn) ref.fn = fn end
+
+-- DPS 曲线的 template 注入桩
+local G_injected = {}
+local G_barCalls = 0
+function EEex_Menu_InjectTemplateInstance(menu, tpl, id, x, y, w, h)
+	G_injected[#G_injected + 1] = { menu = menu, tpl = tpl, id = id, x = x, y = y, w = w, h = h }
+	return { id = id }
+end
+function EEex_Menu_SetTemplateArea() G_barCalls = G_barCalls + 1 end
+
+-- 字体探针用到的测宽 API（返回值形状与真 EEex 一致）
+function EEex_Menu_GetTextWidthHeight(s, font, pt)
+	return #tostring(s) * 10, (pt or 10) + 4
+end
 EEex_Key_AddPressedListener = function(fn) listeners.key = fn end
 EEex_GameState_AddDestroyedListener = function(fn) listeners.destroyed = fn end
 EEex_GameState_AddInitializedListener = function(fn) listeners.initialized = fn end
@@ -594,6 +608,75 @@ for t = 1, 15 do sumCur = sumCur + (st.cur["u11"][t] or 0) end
 expect("面板：本场输出", gsCombatStats_PanelOut(0) == tostring(sumCur),
 	tostring(gsCombatStats_PanelOut(0)) .. " vs " .. tostring(sumCur))
 gsCombatStats_SetView("acc")
+
+------------------------------------------------------------
+-- 10c) 排序 / 类型下钻 / DPS 秒桶
+------------------------------------------------------------
+local u11sec = S().sec["u11"]
+local secCount = 0
+if u11sec then for _ in pairs(u11sec) do secCount = secCount + 1 end end
+expect("DPS：u11 有秒桶", secCount > 0, tostring(secCount))
+gsCombatStats_SetView("cur")
+expect("DPS：本场标题带峰值/平均", gsCombatStats_PanelTitle():find("DPS 峰") ~= nil,
+	tostring(gsCombatStats_PanelTitle()))
+gsCombatStats_SetView("acc")
+
+gsCombatStats_SetSort("taken")
+expect("排序：按承伤，第一行是 u13", gsCombatStats_PanelTaken(0) == "12 / 9 / 0",
+	tostring(gsCombatStats_PanelTaken(0)))
+gsCombatStats_SetSort("out")
+expect("排序：按输出，第一行是贾希拉", gsCombatStats_PanelName(0) == "贾希拉",
+	tostring(gsCombatStats_PanelName(0)))
+
+gsCombatStats_SetView("type")
+expect("类型：列头改成类型", gsCombatStats_PanelColMember() == "类型")
+expect("类型：承伤列头清空", gsCombatStats_PanelColTaken() == "")
+expect("类型：第一行是 fire", gsCombatStats_PanelName(0) == "fire",
+	tostring(gsCombatStats_PanelName(0)))
+expect("类型：承伤/治疗列留空", gsCombatStats_PanelTaken(0) == "" and gsCombatStats_PanelHeal(0) == "")
+expect("类型：标题带聚焦者", gsCombatStats_PanelTitle():find("贾希拉") ~= nil,
+	tostring(gsCombatStats_PanelTitle()))
+gsCombatStats_SetView("acc")
+expect("类型：退出后列头还原", gsCombatStats_PanelColMember() == "队员")
+
+gsCombatStats_Focus(1)
+expect("聚焦：点第 1 行切到类型", gsCombatStats_PanelColMember() == "类型")
+gsCombatStats_SetView("acc")
+
+------------------------------------------------------------
+-- 10d) DPS 曲线：注入 template 柱子 + 每根都更新 area
+------------------------------------------------------------
+gsCombatStats_SetView("cur")
+gsCombatStats_SetView("graph")
+expect("曲线：标题含曲线", gsCombatStats_PanelTitle():find("曲线") ~= nil,
+	tostring(gsCombatStats_PanelTitle()))
+expect("曲线：注入 60 根柱子", #G_injected >= 60, tostring(#G_injected))
+expect("曲线：柱子挂在 GSCS_Menu", G_injected[1] and G_injected[1].tpl == "GSCS_Bar",
+	tostring(G_injected[1] and G_injected[1].tpl))
+expect("曲线：60 根都更新了 area", G_barCalls >= 60, tostring(G_barCalls))
+expect("曲线：行数据清空", gsCombatStats_PanelHas(0) == false and gsCombatStats_PanelName(0) == "")
+expect("曲线：承伤/治疗列空", gsCombatStats_PanelTaken(0) == "" and gsCombatStats_PanelHeal(0) == "")
+
+------------------------------------------------------------
+-- 10e) 字体探针（F11）：安全降级 + 曲线底部测试行
+------------------------------------------------------------
+listeners.key(0x40000044)
+expect("字体探针：F11 热键打开", gs.fontProbeOn == true)
+listeners.key(0x40000044)
+expect("字体探针：F11 再按关闭", gs.fontProbeOn == false)
+
+local okProbe = pcall(gsCombatStats_FontProbe)
+expect("字体探针：不报错", okProbe == true)
+expect("字体探针：开关已开", gs.fontProbeOn == true)
+expect("字体探针：曲线 footer 显示块字符", gsCombatStats_PanelFooter():find("▁") ~= nil,
+	tostring(gsCombatStats_PanelFooter()))
+expect("字体探针：标题提示", gsCombatStats_PanelTitle():find("字体探针") ~= nil,
+	tostring(gsCombatStats_PanelTitle()))
+pcall(gsCombatStats_FontProbe)
+expect("字体探针：再按一次关闭", gs.fontProbeOn == false)
+
+gsCombatStats_SetView("acc")
+expect("曲线：退出后列头还原", gsCombatStats_PanelColMember() == "队员")
 
 gsCombatStats_PanelOpen()
 expect("面板：打开后在栈上", gsCombatStats_PanelIsOpen() == true)

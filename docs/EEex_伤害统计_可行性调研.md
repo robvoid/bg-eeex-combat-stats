@@ -864,7 +864,8 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/30)`；只统计有伤害的
 离队者的行仍然留在内存/GAM 里（回队继续累加），只是不显示。
 「上一场」也做同样的过滤——累加按身份，展示才按队伍，两件事分开。
 
-**已落地（0.10.0 初版）**：单页 + 三个视图按钮（累计 / 本场 / 上一场），**F8** 开关。
+**已落地（0.10.0 初版 → 0.11.0 数据层 + 曲线）**：单页 + 五个视图按钮
+（累计 / 本场 / 上一场 / 类型 / 曲线），**F8** 开关。
 
 | 项 | 做法 |
 |---|---|
@@ -875,9 +876,43 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/30)`；只统计有伤害的
 | 数据 | `gsCombatStats_PanelName/Out/Taken/Heal(i)` 由 `text lua` 逐帧求值；空位返回空串（不用 `enabled lua`，避开未验证语法） |
 | 频率 | 队伍扫描限 1 秒一次（`PanelTitle()` 里节流），否则 24 个元素各扫一遍；整页 ≈27 个元素，成本远低于卡顿阈值 |
 | 状态判断 | `Infinity_IsMenuOnStack` 优先，本地 `gscs.panelOpen` 只做回退 |
+| 排序 | 点列头循环（输出 → 承伤 → 治疗 → 名字）；`order[i]` 只改显示顺序，记账仍按 tag；名字升序，其余降序 |
+| 类型下钻 | 点队员名 → 类型视图：Top 6 类型 + footer「其余 N 类合计」；数据源是进视图前的 `acc/cur/last`（`gscs.typeBase`） |
+| DPS | 每秒一个桶（`Infinity_GetGameTicks()/30`，暂停冻结）；峰值 = 6 秒滑窗（180 ticks）；平均 = 总输出 ÷ 战斗秒数；累计不显示 |
+| 曲线 | `.menu` 里 `template { label { rectangle 1 } name "GSCS_Bar" }`；首次进曲线视图时 `EEex_Menu_InjectTemplateInstance(菜单, 模板, i, x, y, w, h)` 注入 60 个实例，之后每 0.5 s 用 `EEex_Menu_SetTemplateArea` 改每根柱子的 y/h（h=0 即不可见） |
 | **会话结束** | 三层：① 挂 `WORLD_ACTIONBAR` 的 `onClose`（`EEex_Menu_Find` + `Get/SetItemFunction`，先收面板再调原回调）——HUD 一收就跟着收，最早；② `EEex_GameState_AddDestroyedListener` 里 `Infinity_PopMenu` 兜底；③ `EEex_GameState_AddInitializedListener` 清新会话脏栈。面板函数在 `meta.loaded == false` 时不碰任何引擎对象 |
 
-**尚未做**：排序、按伤害类型下钻、tooltip 明细、拦截页、面板内清空本场。
+**曲线可行性依据（2026-12-04 核对源码）**：
+
+- `EEex_Menu_InjectTemplateInstance(menuName, templateName, instanceId, x, y, w, h)`（`EEex_Menu.lua:374`）
+  与 `EEex_Menu_SetTemplateArea(...)`（`:394`，内部 `Infinity_SetArea`）就是运行时改几何的入口。
+- template 内的 `enabled` / `frame` 表达式求值时，引擎提供全局 `instanceId`，
+  所以每个实例可以取到自己的状态（范例 `B3Timer.lua:241` 的
+  `B3Timer_Private_TemplateInstances[...].instanceData[instanceId].enabled`）。
+- 我们不需要按实例求值：柱高直接编码进 `area` 的 `h`，`h=0` 即不可见，
+  因此其它视图不用加条件 `enabled`。
+- 限制：`SetTemplateArea` 每次要遍历 `menu.items` 找 `templateName + instanceId`，
+  60 根 × 0.5 s 的量级可以接受；**渲染效果只能进游戏看**，桩测只能验证注入次数与 `SetArea` 调用次数。
+
+**尚未做**：tooltip 明细、拦截页、面板内清空本场、曲线刻度/颜色（`rectangle` 只有引擎预置样式）。
+
+### 2.6.1 图表形态与字体（2026-12-04）
+
+当前曲线是 60 根**单色**柱，画队伍合计。目标形态是「**每人一条折线 + 不同颜色**」，
+实现走 **sparkline**：每人一个 `text lua` 元素（各自 `text color`），一行 60 个块字符，6 行叠放。
+
+- **字体**：思源黑体（Source Han Sans，字重待测）。块字符 `▁▂▃▄▅▆▇█` 是全角 1em 等宽，逐列严格对齐；
+  ASCII 字符在思源黑体里是**比例宽度**，所以**不能**用 `- | / \` 拼折线（必然错位）。
+- **采样**：60 列（620px ÷ 10–13px/字符），3–5 分钟战斗 ≈ 每列 3–5 秒，取该段**平均 DPS**；
+  「峰值 6 秒」继续用文字显示。
+- **刻度**：块字符只有 8 级高度，线性轴会把 10 DPS 压成一两级，必须用 `log(1+dps)`；
+  低于 `max×0.5%`（或 <1）的点不画，避免辅助职业的噪声线。
+- **接缝**：Light/Thin 字重下相邻 `█` 会露 1px 亮缝、整行变虚线；至少 Regular，Medium 更稳。
+- **验证**：F11 探针 → 打印 `EEex_Menu_GetTextWidthHeight` 的实测宽高（字体名 × 8/10/12/13/14 pt），
+  并在「曲线」视图底部显示样例串，确认字形存在、宽度、接缝。
+
+> 为什么不用 BAM 细线：72×6 个 template 实例，每 0.5 s 刷新都要 `SetTemplateArea` 遍历 `menu.items`
+> （约 500 项），量级偏重；sparkline 只有 6 个 `text` 元素，零资源、零注入。
 
 实现：`.menu` + `text lua`，`enabled` 里做 4~10 Hz 限频刷新（buffbot 的注释在
 `BuffBot.menu:30-40`，限频实现 `BfBotExe.lua:2316-2330`）。打开方式：actionbar 旁按钮
@@ -920,6 +955,23 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/30)`；只统计有伤害的
 | **R2 百分比归一** | `mode = type & 0xFFFF` 为 1/2/3 | 清模式位（`type & 0xFFFF0000`）；`m_effectAmount = f(数值)` | `f(x)=x`（15% → 15 点） |
 | **R3 数值上限** | `raw = 数值 + 骰数×骰面 > cap`，且该事件「来自 effect」（见 3.2） | 先缩骰数，再夹数值 | `cap = min(200, 3×目标最大HP)` |
 | **R4 观察模式** | 全局开关 | 只记录「本会削成什么」，不改 effect | 上线初期默认开 |
+
+> **实现状态（2026-12-04，0.11.0）**：判定层已落地在 `M_GSCS.lua` 的
+> `gsCombatStats_NerfClassify`（纯标量入参 + 多返回值，事件里不建表、不拼日志串），
+> 调用点在 `onDamageStart`，由 `gscs.NERF_ENABLED` 控制（**默认 `false`**，装上去也不改任何数值）。
+> 具体实现：
+>
+> - R1：resref 截 8 字符 + 转大写后查哈希表；`gsCombatStats_NerfParseAllow` 只认「行首数字 + 值」，
+>   所以表头/默认值行自动跳过，行内 `//` 注释不影响。
+> - R2：只对 `mode ∈ {1,2,3}`（未知的 4+ 不动）；清 `flags` 低 16 位，`f(x)=x×NERF_PCT_COEF`（默认 1）。
+> - R3：`cap = min(NERF_ABS_CAP, NERF_HP_FACTOR × 目标最大HP)`，两值任一为 0 时用另一个；
+>   先缩 `m_numDice = floor(max(0, cap-数值)/骰面)`，再 `m_effectAmount = min(数值, cap)`。
+> - R4：`NERF_DRYRUN` 时返回「会改成什么」但只累加计数（`gscs.nerfCounters`），不写 effect。
+> - 白名单在 `install()` 里读一次 `override/gsdmg_allow.2da`（读不到即空表，不阻断安装）。
+>
+> 桩测 `tests/stage2_smoke.lua`（55 条断言）覆盖：白名单大小写/截断、范围外、基础武器跳过 R3、
+> 绝对/相对上限、缩骰数、`room` 为负、百分比归一与系数、`mode 4` 不归一、纯骰子伤害、
+> 2DA 解析，以及 `APPLY` 真改写 effect 的接线。双运行时 `ALL PASS (55 checks)`。
 
 **R2 为什么要做**：百分比是绕过抗性的（1.5 表），也是「百分比超模」的根源；
 归一成普通伤害后，抗性、豁免、难度全部重新生效——这才是有意义的削弱。
@@ -1032,10 +1084,10 @@ end
 |---|---|---|
 | 0 | 只观察：接钩子、把每次伤害打成一行日志（`sourceType` / `sourceRes` / `mode` / raw / HP差） | 确认字段与口径，收集真实数据；**顺带确定 3.2 的「无来源」判据是否成立** |
 | 1 | Part 1 统计本体：队员×15 类累计 + 承伤两桶 + 召唤物 + 本场 + 上一场 + 落盘 | 统计可用（面板留到 1.5） |
-| 1.5 | 面板（累计 / 上一场 / 拦截三页） | 0.10.0 出**初版单页 + 三视图**（F8）；排序/下钻/tooltip/拦截页未做 |
+| 1.5 | 面板（累计 / 上一场 / 拦截三页） | 0.11.0 出单页**五视图**：排序 / 类型下钻 / DPS 峰值·平均 / 60 柱曲线（F8）；tooltip / 拦截页未做 |
 | 1.6 | 治疗（提供者 2 桶 + 被治疗，见 2.2.2） | 汇编钩子已装；0.8.2 起默认入账（`HEAL_ACCOUNT=true`），无来源的再生类自愈只计数不入账 |
-| 2 | Part 2 **观察模式**：只记录「会削成什么」 | 用真实战斗校准阈值/白名单 |
-| 3 | Part 2 真削：R1 白名单 + R2 归一 + R3 上限 | 平衡修正上线 |
+| 2 | Part 2 **观察模式**：只记录「会削成什么」 | 0.11.0 出**判定层**（`gsCombatStats_NerfClassify` + `gsdmg_allow.2da`），默认 `NERF_ENABLED=false`；桩测 `stage2_smoke` 覆盖 |
+| 3 | Part 2 真削：R1 白名单 + R2 归一 + R3 上限 | 判定层已就绪，等真实战斗的观察数据校准阈值后再打开 |
 | 4 | 拦截页 + 参数外置（2DA/ini） | 可维护性 |
 
 先做 0 再定阈值：没有真实样本，200 这种数字一定会调。
@@ -1062,8 +1114,14 @@ end
 桩测 `tests/stage1_smoke.lua` 覆盖队员输出、召唤物归属、敌人打队员、超时切换、换图丢弃、
 读档重载、pure/other/组合归类、承伤分类与负值剔除、**召唤物承伤归主人（敌方召唤物不计）**、
 **换位后数字跟 tag 走**、**同 tag 冲突加后缀**、F9 身份行与承伤行，双运行时 `ALL PASS`。
-**尚未做**：面板（阶段 1.5）、读档回调的精确识别、手动清空本场/进战斗自动清零的开关、Part 2；
+**尚未做**：面板排序 / 下钻 / tooltip / 拦截页、读档回调的精确识别、
+手动清空本场/进战斗自动清零的开关；
+Part 2 的**判定层已实现（默认关闭 + 观察）**，真削（写回 effect 上线）未开。
 治疗入账自 0.8.2 起默认开启（见 2.2.2）。
+
+> **Panel 生命周期（2026-12-04）**：面板现在是三层收法——`WORLD_ACTIONBAR.onClose`
+> 主路径（HUD 一收就跟着收）+ `EEex_GameState_AddDestroyedListener` 兜底 +
+> `AddInitializedListener` 清新会话脏栈。原因见 §2.6。
 
 ---
 

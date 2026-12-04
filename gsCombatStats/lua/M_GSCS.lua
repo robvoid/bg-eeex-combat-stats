@@ -197,6 +197,7 @@ local SCHEMA = 3
 local MAX_TAG = 8
 local BATTLE_GAP = 2700       -- 90 s × 30 tick/s：无伤害超时才考虑结束
 local BATTLE_MAX_IDLE = 9000  -- 5 min：引擎一直说「还在打」时的硬上限
+local BATTLE_MAX_SEC = 300    -- 每秒一个 DPS 桶，最多 5 分钟（与硬上限对齐）
 local FLUSH_INTERVAL = 150    -- 5 s：累计值最多丢 5 秒
 local LOAD_JUMP = 60          -- 时间倒退超过 2 s 视为读档/新游戏
 local LONG_JUMP = 432000      -- 4 h：读档到更晚的时间也按重新载入处理
@@ -225,6 +226,9 @@ local lastHeal, lastHealRecv
 -- 召唤物承伤：不分类型，单个总数，记在主人名下
 local accTakenSummon, curTakenSummon, lastTakenSummon
 
+-- DPS 曲线：tag -> { [sec] = 该秒输出 }，只保留本场 / 上一场（纯内存）
+local lastSec, lastMaxSec, lastDuration = {}, 0, 0
+
 local meta = { loaded = false, seen = false, lastTick = 0, lastFlush = 0 }
 local dirtyTags = {}
 local sumDirty = false
@@ -239,6 +243,7 @@ local function resetMemory()
 	lastHeal, lastHealRecv = {}, {}
 	accTakenSummon, curTakenSummon, lastTakenSummon = {}, {}, {}
 	accSummon, curSummon, lastSummon = newRow(), newRow(), newRow()
+	lastSec, lastMaxSec, lastDuration = {}, 0, 0
 	dirtyTags = {}
 	sumDirty = false
 	meta.loaded = false
@@ -561,6 +566,8 @@ local function startBattle(now, area)
 	battle.lastDamageTick = now
 	battle.area = area
 	battle.events = 0
+	battle.sec = {}
+	battle.maxSec = 0
 	if gscs.DEBUG_BATTLE then
 		print(string.format("[gscs] 战斗开始 tick=%d area=%s", now, area))
 	end
@@ -576,6 +583,9 @@ local function endBattle(promote)
 		lastHeal, lastHealRecv = curHeal, curHealRecv
 		lastTakenSummon = curTakenSummon
 		lastSummon = curSummon
+		lastSec = battle.sec or {}
+		lastMaxSec = battle.maxSec or 0
+		lastDuration = math.max(1, (battle.lastTick - battle.startTick) / 30)
 	end
 	cur, curSummonBy, curTaken = {}, {}, {}
 	curHeal, curHealRecv = {}, {}
@@ -583,6 +593,8 @@ local function endBattle(promote)
 	curSummon = newRow()
 	battle.active = false
 	battle.events = 0
+	battle.sec = {}
+	battle.maxSec = 0
 	flushAcc()
 end
 
@@ -629,6 +641,187 @@ local function reportError(tag, err)
 	print("[gscs] " .. tag .. " 出错：" .. tostring(err))
 end
 
+------------------------------------------------------------
+-- 阶段 2：超模伤害削弱（判定层）
+--
+-- 这一段只回答「该不该改、改成什么」，不碰 effect。调用点在
+-- onDamageStart；NERF_ENABLED=false 时连判定都不会被调用。
+-- 规则见 docs/EEex_伤害统计_可行性调研.md §3.1（R1–R4）。
+--
+-- 事件里零分配：全标量入参 + 多返回值，不建表、不拼串。
+------------------------------------------------------------
+gscs.NERF_ENABLED   = false   -- 总开关；关掉时判定函数根本不会跑
+gscs.NERF_DRYRUN    = true    -- R4 观察模式：只记录「会削成什么」，不改 effect
+gscs.NERF_ABS_CAP   = 200     -- R3 绝对值上限
+gscs.NERF_HP_FACTOR = 3       -- R3 相对上限：3 × 目标最大 HP
+gscs.NERF_PCT_COEF  = 1       -- R2 归一系数：15% → 15×coef 点
+gscs.NERF_DEBUG     = false   -- 每次「会改」打一行 NERF 日志（观察期用）
+
+local NERF_NOOP, NERF_OBSERVE, NERF_APPLY = 0, 1, 2
+gscs.NERF_NOOP, gscs.NERF_OBSERVE, gscs.NERF_APPLY = NERF_NOOP, NERF_OBSERVE, NERF_APPLY
+
+local nerfCounters = { seen = 0, would = 0, applied = 0, allow = 0, weapon = 0, pct = 0, cap = 0 }
+gscs.nerfCounters = nerfCounters
+
+local allowList = {}
+gscs.allowList = allowList
+
+-- 2DA → set（键 = 8 字符大写 resref）。只认「行首数字 + 值」，
+-- 所以 `2DA V1.0`、默认值行、`RESREF` 列头都会被自然跳过。
+function gsCombatStats_NerfParseAllow(text)
+	local set = {}
+	if type(text) ~= "string" then return set end
+	for line in text:gmatch("[^\r\n]+") do
+		local val = line:match("^%s*%d+%s+(%S+)")
+		if val and val ~= "*" and val ~= "-1" then
+			set[val:sub(1, 8):upper()] = true
+		end
+	end
+	return set
+end
+
+-- 读一次白名单（override 优先）。读不到就当空表：白名单是「额外豁免」，
+-- 空表只会让更多伤害进入削弱，不会让 mod 崩。
+function gsCombatStats_NerfLoadAllow()
+	local list = {}
+	if type(io) == "table" and type(io.open) == "function" then
+		local paths = { "override/gsdmg_allow.2da", "gsdmg_allow.2da" }
+		for i = 1, 2 do
+			local ok, f = pcall(io.open, paths[i], "r")
+			if ok and f then
+				local okRead, text = pcall(f.read, f, "*a")
+				pcall(f.close, f)
+				if okRead and type(text) == "string" and #text > 0 then
+					list = gsCombatStats_NerfParseAllow(text)
+					break
+				end
+			end
+		end
+	end
+	allowList = list
+	gscs.allowList = list
+	return list
+end
+
+-- 读目标最大 HP：字段访问失败会抛错，所以用 pcall + 具名函数（不建闭包）
+local function nerfHpDerived(s) return s.m_derivedStats.m_nMaxHitPoints end
+local function nerfHpBase(s) return s.m_baseStats.m_maxHitPointsBase end
+
+local function nerfMaxHp(sprite)
+	if not sprite then return 0 end
+	local ok, v = pcall(nerfHpDerived, sprite)
+	if ok and type(v) == "number" and v > 0 then return v end
+	ok, v = pcall(nerfHpBase, sprite)
+	if ok and type(v) == "number" and v > 0 then return v end
+	return 0
+end
+
+-- 返回 act, flags, amt, nd, why, cap, raw
+--   act: NERF_NOOP / NERF_OBSERVE（值仅供日志）/ NERF_APPLY（写回 effect）
+--   flags/amt/nd: act > 0 时是判定后的完整值（含未改动的字段）
+--   why: outside / allow / weapon / ok / pct / cap / pct+cap
+--   cap: 本次使用的上限（0 = 没参与）
+--   raw: 入口定义值（numDice × diceSize + amount，夹之前）
+function gsCombatStats_NerfClassify(mode, typeBits, amt, nd, ds, srcRes, srcType,
+                                    targetMaxHp, inScope, allow, dryRun)
+	mode     = mode or 0
+	typeBits = typeBits or 0
+	amt      = amt or 0
+	nd       = nd or 0
+	ds       = ds or 0
+
+	if not inScope then
+		return NERF_NOOP, 0, 0, 0, "outside", 0, 0
+	end
+
+	-- R1 白名单：resref 命中就完全跳过（阳炎爆、剧情必杀等）
+	local list = allow or allowList
+	local res  = srcRes
+	if res and res ~= "" and list then
+		if list[res] then
+			nerfCounters.allow = nerfCounters.allow + 1
+			return NERF_NOOP, 0, 0, 0, "allow", 0, 0
+		end
+		local up = res:sub(1, 8):upper()
+		if up ~= res and list[up] then
+			nerfCounters.allow = nerfCounters.allow + 1
+			return NERF_NOOP, 0, 0, 0, "allow", 0, 0
+		end
+	end
+
+	local rawBefore  = amt + nd * ds
+	local fromEffect = (res ~= nil and res ~= "") or (srcType or 0) ~= 0
+	local newFlags   = typeBits * 65536 + mode
+	local newAmt     = amt
+	local newNd      = nd
+	local changed    = false
+	local why        = fromEffect and "ok" or "weapon"
+
+	nerfCounters.seen = nerfCounters.seen + 1
+
+	-- R2 百分比归一：清模式位，数值从「百分比」变成「点数」
+	if mode >= 1 and mode <= 3 then
+		local coef = gscs.NERF_PCT_COEF or 1
+		local flat = amt
+		if coef ~= 1 then flat = math.floor(amt * coef + 0.5) end
+		if flat < 0 then flat = 0 end
+		newFlags = typeBits * 65536
+		newAmt   = flat
+		changed  = true
+		why      = "pct"
+		nerfCounters.pct = nerfCounters.pct + 1
+	end
+
+	-- R3 数值上限：只约束「来自 effect」的伤害；基础武器伤害（含背刺）
+	-- 没有 sourceRes / sourceType，跳过（§3.2）。
+	local cap = 0
+	if fromEffect then
+		local absCap = gscs.NERF_ABS_CAP or 0
+		local hpCap  = 0
+		if targetMaxHp and targetMaxHp > 0 then
+			hpCap = (gscs.NERF_HP_FACTOR or 0) * targetMaxHp
+		end
+		if absCap > 0 and (hpCap <= 0 or absCap < hpCap) then
+			cap = absCap
+		else
+			cap = hpCap
+		end
+
+		if cap > 0 then
+			local raw = newAmt + newNd * ds
+			if raw > cap then
+				-- 先缩骰数，再夹数值（(cap-数值) 可能为负，要夹到 0）
+				if ds > 0 then
+					local room = cap - newAmt
+					if room < 0 then room = 0 end
+					local maxNd = math.floor(room / ds)
+					if maxNd < newNd then newNd = maxNd end
+				end
+				if newAmt > cap then newAmt = cap end
+				changed = true
+				why = (why == "pct") and "pct+cap" or "cap"
+				nerfCounters.cap = nerfCounters.cap + 1
+			end
+		end
+	end
+
+	if not changed then
+		return NERF_NOOP, newFlags, newAmt, newNd, why, cap, rawBefore
+	end
+
+	if dryRun == nil then dryRun = gscs.NERF_DRYRUN end
+	local act
+	if dryRun then
+		act = NERF_OBSERVE
+	else
+		act = NERF_APPLY
+		nerfCounters.applied = nerfCounters.applied + 1
+	end
+	nerfCounters.would = nerfCounters.would + 1
+
+	return act, newFlags, newAmt, newNd, why, cap, rawBefore
+end
+
 local function resOf(effect)
 	local res = effect.m_sourceRes
 	if not res then return "" end
@@ -648,6 +841,27 @@ local function onDamageStart(effect, sourceSprite, targetSprite)
 	local res      = resOf(effect)
 	local srcType  = effect.m_sourceType or 0
 
+	-- 阶段 2（默认关闭）：打开 NERF_ENABLED 才进判定，否则完全跳过
+	local nerfAct, nerfWhy, nerfAmt = NERF_NOOP, nil, nil
+	if gscs.NERF_ENABLED then
+		local nFlags, nAmt, nNd, nCap
+		nerfAct, nFlags, nAmt, nNd, nerfWhy, nCap =
+			gsCombatStats_NerfClassify(mode, typeBits, amt, nd, ds, res, srcType,
+				nerfMaxHp(targetSprite), slotOf(targetSprite) >= 0, nil, nil)
+		if nerfAct == NERF_APPLY then
+			effect.m_dWFlags      = nFlags
+			effect.m_effectAmount = nAmt
+			effect.m_numDice      = nNd
+			nerfAmt = nAmt
+		elseif nerfAct == NERF_OBSERVE then
+			nerfAmt = nAmt
+		end
+		if nerfAct ~= NERF_NOOP and gscs.NERF_DEBUG and nerfCounters.would <= 50 then
+			print(string.format("[gscs] NERF %s mode=%d amt=%d->%d nd=%d->%d cap=%d res=[%s]",
+				nerfWhy, mode, amt, nAmt, nd, nNd, nCap, res))
+		end
+	end
+
 	if #stack > 0 then counters.nested = counters.nested + 1 end
 
 	table.insert(stack, {
@@ -660,6 +874,8 @@ local function onDamageStart(effect, sourceSprite, targetSprite)
 		res      = res,
 		srcType  = srcType,
 		fromEff  = ((res ~= "") or (srcType ~= 0)) and 1 or 0,
+		nerf     = nerfWhy,
+		nerfAmt  = nerfAmt,
 		srcSlot  = slotOf(sourceSprite),
 		dstSlot  = slotOf(targetSprite),
 		depth    = #stack + 1,
@@ -696,10 +912,11 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 
 	if gscs.DEBUG_DAMAGE then
 		print(string.format(
-			"[gscs] #%d mode=%d dtype=%d(%s) srcType=%d srcRes=[%s] fromEff=%d amtIn=%d dice=%dx%d rawIn=%d amtOut=%d hp=%d->%d taken=%d src=%d dst=%d depth=%d",
+			"[gscs] #%d mode=%d dtype=%d(%s) srcType=%d srcRes=[%s] fromEff=%d amtIn=%d dice=%dx%d rawIn=%d amtOut=%d hp=%d->%d taken=%d src=%d dst=%d depth=%d%s",
 			counters.events, rec.mode, rec.typeBits, nameOf(rec.typeBits), rec.srcType, rec.res,
 			rec.fromEff, rec.amtIn, rec.nd, rec.ds, rec.amtIn + rec.nd * rec.ds,
-			effect.m_effectAmount or 0, rec.hp, hpNow, taken, rec.srcSlot, rec.dstSlot, rec.depth))
+			effect.m_effectAmount or 0, rec.hp, hpNow, taken, rec.srcSlot, rec.dstSlot, rec.depth,
+			rec.nerf and (" nerf=" .. rec.nerf .. "(" .. tostring(rec.nerfAmt) .. ")") or ""))
 	end
 
 	if gscs.DEBUG_TAKEN and rec.dstSlot >= 0 then
@@ -757,6 +974,17 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 		battle.events = battle.events + 1
 
 		if taken ~= 0 then
+			-- DPS 曲线：每秒一个桶，记在「提供者」头上（队员本人或其召唤物归主人）
+			local contribTag = srcTag or ownerTag
+			if contribTag then
+				local sec = math.floor((now - battle.startTick) / 30)
+				if sec < 0 then sec = 0 elseif sec > BATTLE_MAX_SEC then sec = BATTLE_MAX_SEC end
+				local bucket = battle.sec[contribTag]
+				if not bucket then bucket = {}; battle.sec[contribTag] = bucket end
+				bucket[sec] = (bucket[sec] or 0) + taken
+				if sec > battle.maxSec then battle.maxSec = sec end
+			end
+
 			local idx = typeIndex(rec.typeBits)
 			if srcTag then
 				local row = ensureTag(srcTag)
@@ -1267,6 +1495,7 @@ function gsCombatStats_GetStats()
 		last = last, lastSummon = lastSummon, lastSummonBy = lastSummonBy, lastTaken = lastTaken,
 		lastHeal = lastHeal, lastHealRecv = lastHealRecv, lastTakenSummon = lastTakenSummon,
 		meta = meta, battle = battle, types = TYPE_NAMES, kinds = KIND_KEYS,
+		sec = battle.sec, lastSec = lastSec, lastDuration = lastDuration,
 		party = gsCombatStats_GetParty(),
 	}
 end
@@ -1278,18 +1507,45 @@ end
 ------------------------------------------------------------
 local PANEL_NAME = "GSCS_Menu"
 local PANEL_RESREF = "gscsui"
-local VIEW_LABEL = { acc = "累计", cur = "本场", last = "上一场" }
+local VIEW_LABEL = { acc = "累计", cur = "本场", last = "上一场", type = "类型", graph = "曲线" }
+local SORT_LABEL = { out = "输出", taken = "承伤", heal = "治疗", name = "名字" }
 gscs.view = "acc"
+gscs.typeBase = "cur"    -- type 视图看哪份数据（acc / cur / last）
+gscs.focus = nil         -- type 视图聚焦的 tag
+gscs.sortKey = "out"     -- out / taken / heal / name
+gscs.fontProbeOn = false -- F11：在「曲线」视图底部显示字体测试串
 gscs.panelOpen = false
 local panelRefreshedAt = 0
+local orderAt = 0
+local typeAt = 0
+local typeList = {}
+local typeRest, typeRestCount = 0, 0
+
+local function dataView()
+	if gscs.view == "type" or gscs.view == "graph" then return gscs.typeBase end
+	return gscs.view
+end
 
 local function viewSet()
-	if gscs.view == "cur" then
+	local v = dataView()
+	if v == "cur" then
 		return cur, curTaken, curTakenSummon, curHeal, curHealRecv, curSummon
-	elseif gscs.view == "last" then
+	elseif v == "last" then
 		return last, lastTaken, lastTakenSummon, lastHeal, lastHealRecv, lastSummon
 	end
 	return acc, accTaken, accTakenSummon, accHeal, accHealRecv, accSummon
+end
+
+-- 本场 / 上一场的每秒桶 + 时长（累计没有曲线）
+local function secSet()
+	local v = dataView()
+	if v == "cur" then
+		if not battle.active then return nil, 0, 0 end
+		return battle.sec, battle.maxSec, math.max(1, (battle.lastTick - battle.startTick) / 30)
+	elseif v == "last" then
+		return lastSec, lastMaxSec, lastDuration
+	end
+	return nil, 0, 0
 end
 
 -- 只统计「当前在队」的人：离队者的行还在内存里，但不该出现在面板
@@ -1306,32 +1562,257 @@ local function partyRowTotal(rows)
 end
 
 -- 面板不缓存 tag：只按槽位查 slotInfo（tag 在 refreshTeam 时已经算好）
+-- 排序只影响显示顺序：order[i] 是「第 i 行显示哪个头像位」
+local order = { 0, 1, 2, 3, 4, 5 }
+
 local function panelInfo(i)
-	return slotInfo[i]
+	return slotInfo[order[i + 1]]
+end
+
+local function rowTotal(tag)
+	local rows = select(1, viewSet())
+	local row = rows[tag]
+	if not row then return 0 end
+	local t = 0
+	for x = 1, TYPE_COUNT do t = t + row[x] end
+	return t
+end
+
+local function sortValue(info)
+	local key = gscs.sortKey
+	if key == "name" then return displayNameOf(info.sprite) end
+	if key == "taken" then
+		local _, taken = viewSet()
+		local k = taken[info.tag]
+		return k and (k[1] + k[2]) or 0
+	end
+	if key == "heal" then
+		local _, _, _, heal = viewSet()
+		local h = heal[info.tag]
+		return h and (h[1] + h[2]) or 0
+	end
+	return rowTotal(info.tag)
+end
+
+local function rebuildOrder()
+	local list = {}
+	for i = 0, SLOT_COUNT - 1 do
+		if slotInfo[i] then list[#list + 1] = i end
+	end
+	local desc = gscs.sortKey ~= "name"
+	table.sort(list, function(a, b)
+		local va, vb = sortValue(slotInfo[a]), sortValue(slotInfo[b])
+		if va == vb then return a < b end
+		if desc then return va > vb end
+		return va < vb
+	end)
+	for i = 1, SLOT_COUNT do order[i] = list[i] end
+	orderAt = nowTicks()
+end
+
+-- 每秒 6 秒滑窗的输出峰值（同一套时钟：30 tick = 1 秒，6 秒 = 一轮）
+local function peak6For(tag)
+	local map, maxSec = secSet()
+	if not map then return 0 end
+	local b = map[tag]
+	if not b then return 0 end
+	local win, best = 0, 0
+	for s = 0, maxSec do
+		win = win + (b[s] or 0)
+		if s >= 6 then win = win - (b[s - 6] or 0) end
+		if win > best then best = win end
+	end
+	return best
+end
+
+local function avgDpsFor(tag)
+	local _, _, dur = secSet()
+	if not dur or dur <= 0 then return 0 end
+	return rowTotal(tag) / dur
+end
+
+-- 队伍合计的 6 秒峰值：先把所有队员的同一秒相加，再滑窗
+local function teamPeak6()
+	local map, maxSec = secSet()
+	if not map then return 0 end
+	local win, best = 0, 0
+	for s = 0, maxSec do
+		local sum, old = 0, 0
+		for i = 0, SLOT_COUNT - 1 do
+			local info = slotInfo[i]
+			local b = info and map[info.tag]
+			if b then
+				sum = sum + (b[s] or 0)
+				if s >= 6 then old = old + (b[s - 6] or 0) end
+			end
+		end
+		win = win + sum - old
+		if win > best then best = win end
+	end
+	return best
+end
+
+local function focusInfo()
+	local f = gscs.focus
+	if f then
+		for i = 0, SLOT_COUNT - 1 do
+			local info = slotInfo[i]
+			if info and info.tag == f then return info end
+		end
+	end
+	local first = panelInfo(0)
+	if not first then first = panelInfo(1) end
+	return first
+end
+
+-- type 视图：Top 6 类型（按数值降序），其余合计放 footer
+local function rebuildTypes()
+	typeList = {}
+	typeRest, typeRestCount = 0, 0
+	local info = focusInfo()
+	if not info then return end
+	local rows = select(1, viewSet())
+	local row = rows[info.tag]
+	if not row then return end
+	for t = 1, TYPE_COUNT do
+		if row[t] ~= 0 then typeList[#typeList + 1] = t end
+	end
+	table.sort(typeList, function(a, b) return row[a] > row[b] end)
+	for i = 7, #typeList do
+		typeRest = typeRest + row[typeList[i]]
+		typeRestCount = typeRestCount + 1
+	end
+	typeAt = nowTicks()
+end
+
+------------------------------------------------------------
+-- DPS 曲线：60 根 template 柱子（横轴时间，纵轴该段输出）
+-- 注入 EEex_Menu_InjectTemplateInstance，更新 EEex_Menu_SetTemplateArea
+-- （内部 Infinity_SetArea，按 templateName + instanceId 找 item）。
+-- 柱高 0 = 不可见，所以其它视图下不用额外隐藏。
+------------------------------------------------------------
+local GRAPH_BARS = 60
+local GRAPH_X0, GRAPH_Y0, GRAPH_W, GRAPH_H = 150, 222, 620, 170
+local GRAPH_TAG = "GSCS_Bar"
+local graphStep = math.floor(GRAPH_W / GRAPH_BARS)   -- 10
+local graphReady = false
+local graphAt = 0
+local graphVals = {}
+
+local FONT_PROBE_TEXT = "块 ▁▂▃▄▅▆▇█ 中 ░▒▓█ 线 ▁▂▅█▇▅▃▂▁▂▄▆█▆▄▂"
+
+local function graphReset()
+	graphReady = false
+	graphVals = {}
+	graphAt = 0
+end
+
+local function graphEnsure()
+	if graphReady then return true end
+	if type(EEex_Menu_InjectTemplateInstance) ~= "function" then return false end
+	for i = 0, GRAPH_BARS - 1 do
+		pcall(EEex_Menu_InjectTemplateInstance, PANEL_NAME, GRAPH_TAG, i,
+			GRAPH_X0 + i * graphStep, GRAPH_Y0, graphStep - 2, 0)
+	end
+	graphReady = true
+	return true
+end
+
+local function graphUpdate()
+	if gscs.view ~= "graph" then return end
+	local now = nowTicks()
+	if now - graphAt < 15 then return end   -- 0.5 s
+	graphAt = now
+	if not graphEnsure() then return end
+
+	local map, maxSec = secSet()
+	local span = 1
+	if map and maxSec and maxSec > 0 then
+		span = math.ceil((maxSec + 1) / GRAPH_BARS)
+		if span < 1 then span = 1 end
+	end
+
+	-- 先算每根柱子的平均 DPS，拿到峰值再归一化高度
+	local peak = 0
+	for i = 0, GRAPH_BARS - 1 do
+		local v, n = 0, 0
+		if map then
+			for s = i * span, i * span + span - 1 do
+				if s > (maxSec or 0) then break end
+				n = n + 1
+				for m = 0, SLOT_COUNT - 1 do
+					local info = slotInfo[m]
+					local b = info and map[info.tag]
+					if b then v = v + (b[s] or 0) end
+				end
+			end
+		end
+		if n > 0 then v = v / n end
+		graphVals[i] = v
+		if v > peak then peak = v end
+	end
+	if peak <= 0 then peak = 1 end
+
+	for i = 0, GRAPH_BARS - 1 do
+		local h = math.floor((graphVals[i] / peak) * GRAPH_H + 0.5)
+		if h < 0 then h = 0 end
+		pcall(EEex_Menu_SetTemplateArea, PANEL_NAME, GRAPH_TAG, i,
+			GRAPH_X0 + i * graphStep, GRAPH_Y0 + GRAPH_H - h, graphStep - 2, h)
+	end
 end
 
 function gsCombatStats_PanelHas(i)
+	if gscs.view == "type" then return typeList[i + 1] ~= nil end
+	if gscs.view == "graph" then return false end
 	return panelInfo(i) ~= nil
 end
 
+-- 列头随视图变：type 视图把「队员 / 输出」换成「类型 / 数值」
+function gsCombatStats_PanelColMember()
+	return (gscs.view == "type") and "类型" or "队员"
+end
+
+function gsCombatStats_PanelColOut()
+	return (gscs.view == "type") and "数值" or "输出"
+end
+
+function gsCombatStats_PanelColTaken()
+	return (gscs.view == "type") and "" or "承伤 物理/非物/召唤"
+end
+
+function gsCombatStats_PanelColHeal()
+	return (gscs.view == "type") and "" or "治疗 队/其他/被治"
+end
+
 function gsCombatStats_PanelName(i)
+	if gscs.view == "graph" then return "" end
+	if gscs.view == "type" then
+		local t = typeList[i + 1]
+		return t and (TYPE_NAMES[t] or "?") or ""
+	end
 	local info = panelInfo(i)
 	if not info then return "" end
 	return displayNameOf(info.sprite)
 end
 
 function gsCombatStats_PanelOut(i)
+	if gscs.view == "graph" then return "" end
+	if gscs.view == "type" then
+		local t = typeList[i + 1]
+		local info = focusInfo()
+		if not t or not info then return "" end
+		local rows = select(1, viewSet())
+		local row = rows[info.tag]
+		if not row then return "" end
+		return tostring(row[t])
+	end
 	local info = panelInfo(i)
 	if not info then return "" end
-	local rows = select(1, viewSet())
-	local row = rows[info.tag]
-	if not row then return "0" end
-	local total = 0
-	for t = 1, TYPE_COUNT do total = total + row[t] end
-	return tostring(total)
+	return tostring(rowTotal(info.tag))
 end
 
 function gsCombatStats_PanelTaken(i)
+	if gscs.view == "type" or gscs.view == "graph" then return "" end
 	local info = panelInfo(i)
 	if not info then return "" end
 	local _, taken, takenSummon = viewSet()
@@ -1343,6 +1824,7 @@ function gsCombatStats_PanelTaken(i)
 end
 
 function gsCombatStats_PanelHeal(i)
+	if gscs.view == "type" or gscs.view == "graph" then return "" end
 	local info = panelInfo(i)
 	if not info then return "" end
 	local _, _, _, heal, recv = viewSet()
@@ -1354,21 +1836,69 @@ function gsCombatStats_PanelTitle()
 	local label = VIEW_LABEL[gscs.view] or "?"
 	-- 会话已销毁（退出到主菜单）时不能碰引擎对象，否则面板还会被画一帧就崩
 	if not meta.loaded then return label end
-	-- 每帧都会求值：队伍扫描限到 1 秒一次，避免 24 个 text lua 各扫一遍
+	-- 每帧都会求值：队伍扫描 / 排序 / 类型明细都限到 1 秒一次
 	local now = nowTicks()
 	if now - panelRefreshedAt >= 30 then
 		panelRefreshedAt = now
 		refreshTeam()
+		rebuildOrder()
+		if gscs.view == "type" then rebuildTypes() end
 	end
+
+	if gscs.view == "type" then
+		local info = focusInfo()
+		return label .. (info and (" · " .. displayNameOf(info.sprite)) or "")
+	end
+
+	if gscs.view == "graph" then
+		if gscs.fontProbeOn then return "字体探针 · F11 关闭" end
+		graphUpdate()
+		local _, _, dur = secSet()
+		if not dur or dur <= 0 then return label .. " · 无战斗" end
+		local gRows = select(1, viewSet())
+		return string.format("%s · 峰 %d 均 %d · 每柱 %d 秒", label,
+			math.floor(teamPeak6() + 0.5),
+			math.floor(partyRowTotal(gRows) / math.max(1, dur) + 0.5),
+			math.max(1, math.ceil(dur / GRAPH_BARS)))
+	end
+
+	local rows = select(1, viewSet())
 	if gscs.view == "cur" then
 		if not battle.active then return label .. " · 无战斗" end
 		local secs = math.floor(math.max(0, battle.lastTick - battle.startTick) / 30)
-		return string.format("%s · %d 秒 · %d 事件", label, secs, battle.events)
+		return string.format("%s · %d 秒 · %d 事件 · DPS 峰 %d 均 %d",
+			label, secs, battle.events,
+			math.floor(teamPeak6() + 0.5),
+			math.floor(partyRowTotal(rows) / math.max(1, secs) + 0.5))
+	end
+	if gscs.view == "last" then
+		local _, _, dur = secSet()
+		local secs = math.max(1, math.floor(dur + 0.5))
+		return string.format("%s · %d 秒 · DPS 峰 %d 均 %d",
+			label, secs,
+			math.floor(teamPeak6() + 0.5),
+			math.floor(partyRowTotal(rows) / secs + 0.5))
 	end
 	return label
 end
 
 function gsCombatStats_PanelFooter()
+	if gscs.view == "graph" then
+		if gscs.fontProbeOn then return FONT_PROBE_TEXT end
+		local _, _, dur = secSet()
+		if not dur or dur <= 0 then return "曲线：切到「本场」或「上一场」" end
+		return string.format("纵轴 队伍 DPS · 横轴 0–%d 秒 · 每柱约 %d 秒",
+			math.floor(dur + 0.5), math.max(1, math.ceil(dur / GRAPH_BARS)))
+	end
+	if gscs.view == "type" then
+		local info = focusInfo()
+		if not info then return "无队员" end
+		if typeRestCount == 0 then
+			return string.format("%s · 全部 %d 类", displayNameOf(info.sprite), #typeList)
+		end
+		return string.format("%s · 其余 %d 类合计 %d",
+			displayNameOf(info.sprite), typeRestCount, typeRest)
+	end
 	local rows, _, _, _, _, sum = viewSet()
 	local summon = 0
 	if sum then
@@ -1378,7 +1908,41 @@ function gsCombatStats_PanelFooter()
 end
 
 function gsCombatStats_SetView(v)
-	if VIEW_LABEL[v] then gscs.view = v end
+	if v == "type" then
+		if gscs.view ~= "type" then gscs.typeBase = gscs.view end
+		gscs.view = "type"
+		rebuildTypes()
+	elseif v == "graph" then
+		if gscs.view ~= "type" and gscs.view ~= "graph" then gscs.typeBase = gscs.view end
+		gscs.view = "graph"
+		graphAt = 0
+		graphUpdate()
+	elseif VIEW_LABEL[v] then
+		gscs.view = v
+		rebuildOrder()
+	end
+	return ""
+end
+
+-- 点列头循环：输出 → 承伤 → 治疗 → 名字 → 输出
+function gsCombatStats_SetSort(key)
+	if SORT_LABEL[key] then
+		gscs.sortKey = key
+		rebuildOrder()
+	end
+	return ""
+end
+
+-- 点队员名：聚焦该队员并切到类型明细
+function gsCombatStats_Focus(i)
+	if gscs.view == "type" then return "" end
+	local info = panelInfo(i)
+	if info then
+		gscs.focus = info.tag
+		if gscs.view ~= "type" then gscs.typeBase = gscs.view end
+		gscs.view = "type"
+		rebuildTypes()
+	end
 	return ""
 end
 
@@ -1387,9 +1951,17 @@ function gsCombatStats_CycleView()
 		gscs.view = "cur"
 	elseif gscs.view == "cur" then
 		gscs.view = "last"
+	elseif gscs.view == "last" then
+		gscs.typeBase = "last"
+		gscs.view = "type"
+		rebuildTypes()
+	elseif gscs.view == "type" then
+		gscs.view = "graph"
+		graphAt = 0
 	else
 		gscs.view = "acc"
 	end
+	rebuildOrder()
 	return ""
 end
 
@@ -1413,6 +1985,7 @@ function gsCombatStats_PanelOpen()
 	if type(Infinity_PushMenu) ~= "function" then return "" end
 	if panelOnStack() then return "" end
 	panelRefreshedAt = 0   -- 下一次求值立刻刷新队伍
+	graphAt = 0            -- 曲线也立刻重画一次
 	pcall(Infinity_PushMenu, PANEL_NAME)
 	gscs.panelOpen = true
 	return ""
@@ -1521,6 +2094,54 @@ local function fmtDefenseRows(infos, takenMap, healMap, recvMap, summonTakenMap)
 	return out
 end
 
+------------------------------------------------------------
+-- 字体探针（F11）
+--
+-- 目的：确认面板字体（思源黑体）是否有 ▁▂▃▄▅▆▇█、是否全角等宽、
+-- 60 列会不会超出 620px、以及相邻块之间有没有缝。
+-- 控制台打印实测宽高；开着的期间「曲线」视图底部显示测试串。
+------------------------------------------------------------
+function gsCombatStats_FontProbe()
+	local blocks = "▁▂▃▄▅▆▇█"
+	local ascii  = " .:-=+*#%@"
+	local bars   = string.rep("█", 60)
+	local sample = "▁▂▅█▇▅▃▂▁▂▄▆█▆▄▂"
+
+	print("[gscs] === 字体探针 ===")
+	print("[gscs] 块字符 8 个：" .. blocks .. " ｜ 灰阶：" .. "░▒▓█")
+	print("[gscs] 示例折线：" .. sample)
+	print("[gscs] ASCII 10 个：[" .. ascii .. "]")
+
+	if type(EEex_Menu_GetTextWidthHeight) ~= "function" then
+		print("[gscs] 缺少 EEex_Menu_GetTextWidthHeight，无法测宽高（只能看面板那行有没有豆腐块）")
+	else
+		local fonts = { "NORMAL", "normal", "STONEBIG", "TOOLTIP" }
+		local pts   = { 8, 10, 12, 13, 14 }
+		for fi = 1, #fonts do
+			for pi = 1, #pts do
+				local font, pt = fonts[fi], pts[pi]
+				local ok,  w,  h  = pcall(EEex_Menu_GetTextWidthHeight, blocks, font, pt, false, nil)
+				local ok2, w2, h2 = pcall(EEex_Menu_GetTextWidthHeight, bars,   font, pt, false, nil)
+				local ok3, w3, h3 = pcall(EEex_Menu_GetTextWidthHeight, ascii,  font, pt, false, nil)
+				if ok and ok2 and ok3 then
+					print(string.format(
+						"[gscs] font=%-8s pt=%2d | 8块 w=%s h=%s | 60█ w=%s h=%s | ascii w=%s h=%s",
+						font, pt, tostring(w), tostring(h),
+						tostring(w2), tostring(h2), tostring(w3), tostring(h3)))
+				else
+					print(string.format("[gscs] font=%-8s pt=%2d 测量失败（字体名不存在？）", font, pt))
+				end
+			end
+		end
+	end
+
+	gscs.fontProbeOn = not gscs.fontProbeOn
+	print("[gscs] 面板测试行 " .. (gscs.fontProbeOn
+		and "已开：按 F8 开面板 → 切到「曲线」，看底部那行"
+		or "已关"))
+	return ""
+end
+
 function gsCombatStats_Dump()
 	if not meta.loaded then loadAcc() end
 	if not meta.loaded then
@@ -1589,6 +2210,14 @@ local function install()
 	-- 先认版本（两个 EEex label 当地址指纹），日志里能看到当前跑的是哪套地址
 	probeVersion()
 
+	-- 削弱白名单（Part 2）：Part 1 不依赖它，读不到就是空表
+	local allow = gsCombatStats_NerfLoadAllow()
+	local allowCount = 0
+	for _ in pairs(allow) do allowCount = allowCount + 1 end
+	gscs.allowCount = allowCount
+	note("[gscs] 削弱白名单 " .. allowCount .. " 条；NERF_ENABLED=" .. tostring(gscs.NERF_ENABLED)
+		.. " DRYRUN=" .. tostring(gscs.NERF_DRYRUN))
+
 	local origStart = EEex_Sprite_Hook_OnDamageEffectStartingCalculations
 	local origDone  = EEex_Sprite_Hook_OnDamageEffectDone
 	if type(origStart) ~= "function" or type(origDone) ~= "function" then
@@ -1641,6 +2270,7 @@ if type(EEex_GameState_AddDestroyedListener) == "function" then
 		local ok, err = pcall(gsCombatStats_PanelForceClose, "destroyed")
 		if not ok then print("[gscs] 会话销毁收面板出错：" .. tostring(err)) end
 		resetMemory()
+		graphReset()
 		slotInfo = {}
 		teamTags = {}
 	end)
@@ -1658,6 +2288,7 @@ if type(EEex_GameState_AddInitializedListener) == "function" then
 		end)
 		gscs.panelOpen = false
 		panelRefreshedAt = 0
+		graphReset()
 		if not ok then print("[gscs] 初始化清面板栈失败（忽略）") end
 	end)
 end
@@ -1668,6 +2299,7 @@ end
 local F8 = (SDL_Keycode and SDL_Keycode.SDLK_F8) or 0x40000041
 local F9 = (SDL_Keycode and SDL_Keycode.SDLK_F9) or 0x40000042
 local F10 = (SDL_Keycode and SDL_Keycode.SDLK_F10) or 0x40000043
+local F11 = (SDL_Keycode and SDL_Keycode.SDLK_F11) or 0x40000044
 if type(EEex_Key_AddPressedListener) == "function" then
 	EEex_Key_AddPressedListener(function(key)
 		if key == F8 then
@@ -1684,6 +2316,9 @@ if type(EEex_Key_AddPressedListener) == "function" then
 			print("[gscs] F10：安装治疗钩子…")
 			local ok, err = pcall(installHealHook)
 			if not ok then print("[gscs] 治疗钩子安装异常：" .. tostring(err)) end
+		elseif key == F11 then
+			local ok, err = pcall(gsCombatStats_FontProbe)
+			if not ok then print("[gscs] 字体探针出错：" .. tostring(err)) end
 		end
 	end)
 end
@@ -1726,6 +2361,7 @@ else
 end
 
 -- TODO（阶段 2/3）
---   * 面板：.menu + text lua，运行期 EEex_Menu_LoadFile 注册（不透明背景、右上角关闭）
---   * 手动清空「本场」/ 进战斗自动清零的开关
---   * Part 2 观察模式：记录「会削成什么」，不改数值
+--   * 面板：tooltip 明细 / 拦截页 / 面板内清空本场（排序、下钻、DPS、曲线已做）
+--   * 进战斗自动清零的开关
+--   * Part 2：判定层已有（NERF_ENABLED 默认 false，DRYRUN 默认 true）；
+--     等真实战斗的 NERF 日志校准阈值后，再关 DRYRUN 开真削
