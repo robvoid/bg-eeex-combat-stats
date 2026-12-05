@@ -15,7 +15,7 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.11.2-stage1"
+gscs.VERSION = "0.11.5-stage1"
 
 -- 开关
 gscs.DEBUG_DAMAGE = false   -- 每条伤害打一行（阶段 0 的诊断用，平时关）
@@ -195,10 +195,13 @@ gscs.damageKind = damageKind
 local SLOT_COUNT = 6
 local SCHEMA = 3
 local MAX_TAG = 8
--- Infinity_GetGameTicks() 的口径：CInfGame.m_worldTime.m_gameTime × TIMER_UPDATES_PER_SECOND（默认 30）。
--- 但 EEex 文档写"结果再与自身相加"，若实际是 60/s，所有时长要减半；日志里 `t=` 就是用来核这个的，
--- 改这里一处即可（BATTLE_GAP / LOAD_JUMP 等阈值按 30 写的，改前先量）。
-local TICKS_PER_SEC = 30
+-- Infinity_GetGameTicks() 的实测单位是**毫秒**，不是 1/30 秒。
+-- 2026-12-05 用游戏内日志校准：`HL-IN t=` 隔 3 秒墙钟涨 2460–2940（≈900–980/s），
+-- 从启动到第一条 HL 正好 34 分钟 ↔ t=1977780（1977.8 s）；长时间窗口的比值中位只有 234/s，
+-- 说明**暂停时它停走**（正好符合「暂停不计、走位计入」）。EEex 文档写的是
+-- `m_gameTime × TIMER_UPDATES_PER_SECOND`，与实际不符；按 30 除会让时长放大 33 倍
+-- （所以出现过「上一场 3100 秒」，实际约 93 秒）。要换引擎版本时用日志的 `t=` 再校准一次。
+local TICKS_PER_SEC = 1000
 local BATTLE_GAP = 90 * TICKS_PER_SEC   -- 90 s 无伤害才考虑结束
 local BATTLE_MAX_IDLE = 300 * TICKS_PER_SEC -- 5 min：引擎一直说「还在打」时的硬上限
 local BATTLE_MAX_SEC = 300    -- 每秒一个曲线桶，最多 5 分钟（与硬上限对齐）
@@ -237,7 +240,8 @@ local lastSec, lastMaxSec, lastDuration = {}, 0, 0
 local meta = { loaded = false, seen = false, lastTick = 0, lastFlush = 0 }
 local dirtyTags = {}
 local sumDirty = false
-local battle = { active = false, startTick = 0, lastTick = 0, lastDamageTick = 0, area = "", events = 0 }
+local battle = { active = false, startTick = 0, lastTick = 0, lastDamageTick = 0,
+	wallStart = 0, area = "", events = 0 }
 
 local function resetMemory()
 	acc, accSummonBy, accTaken = {}, {}, {}
@@ -569,6 +573,7 @@ local function startBattle(now, area)
 	battle.startTick = now
 	battle.lastTick = now
 	battle.lastDamageTick = now
+	battle.wallStart = (type(os) == "table" and type(os.time) == "function") and os.time() or 0
 	battle.area = area
 	battle.events = 0
 	battle.sec = {}
@@ -580,8 +585,17 @@ end
 
 local function endBattle(promote)
 	if gscs.DEBUG_BATTLE and battle.active then
-		print(string.format("[gscs] 战斗结束 tick=%d events=%d %s",
-			battle.lastTick, battle.events, promote and "（记入上一场）" or "（丢弃）"))
+		-- 时长用「引擎时钟跨度」（m_gameTime）：引擎暂停时它停走，所以暂停天然不算；
+		-- 走位 / 等 AI / 追 BOSS 这些照样计时。墙钟只作对照，用来确认差异全部来自暂停。
+		local wall = 0
+		if battle.wallStart > 0 and type(os) == "table" and type(os.time) == "function" then
+			wall = os.time() - battle.wallStart
+		end
+		print(string.format("[gscs] 战斗结束 tick=%d events=%d 时长=%.0fs 墙钟=%.0fs %s",
+			battle.lastTick, battle.events,
+			math.max(0, battle.lastTick - battle.startTick) / TICKS_PER_SEC,
+			wall,
+			promote and "（记入上一场）" or "（丢弃）"))
 	end
 	if promote then
 		last, lastSummonBy, lastTaken = cur, curSummonBy, curTaken
@@ -979,7 +993,7 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 		battle.events = battle.events + 1
 
 		if taken ~= 0 then
-			-- 曲线秒桶：每秒一个桶，记在「提供者」头上（队员本人或其召唤物归主人）
+			-- 曲线秒桶：按引擎时钟（m_gameTime）分桶，暂停不占时间，走位照占
 			local contribTag = srcTag or ownerTag
 			if contribTag then
 				local sec = math.floor((now - battle.startTick) / TICKS_PER_SEC)

@@ -153,11 +153,19 @@ docs/
   0.11.0 曾把这个窗口和直接标成「DPS」，虚高 6 倍，桩测 `10f` 已锁死口径。
 - **均** = 队伍总输出（**含**记在主人头上的召唤物，与曲线同一口径）÷ 轮数，
   轮数 = 时长 / 6、最少算 1 轮。
-- 时长 = 首击 → 最后一下的跨度（`battle.lastTick` 只在伤害时更新），所以中间的走位/加 buff
-  也算进时长，但结尾等切场的 90 秒不算。
-- `TICKS_PER_SEC` 默认 30（`Infinity_GetGameTicks` = `m_gameTime × TIMER_UPDATES_PER_SECOND`，
-  默认 30）。EEex 文档里那句「结果再与自身相加」若为真则是 60/s，届时只改这一个常量；
-  日志的 `HL-IN t=…` / `战斗开始 tick=…` 与行首墙钟时间就是用来核对这个的。
+- **时长 = 引擎时钟（`m_gameTime`）的跨度**：暂停时 `m_gameTime` 停走，所以引擎级暂停
+  （暂停键、任何会让游戏时钟停住的界面）天然不计；**走位、等 AI、追 BOSS、loot 都算**
+  —— BOSS 战里绕圈也是战斗的一部分。不要用墙钟：`CTimerWorld` 只有 `m_gameTime`，
+  墙钟在暂停时照样走。桩测 `6d` 锁死「60 s 空档 + 3 s 都计入跨度」。
+- 曲线横轴也按同一个时钟分桶，暂停不会把曲线拉长。
+- 核对暂停是否真被排除：`DEBUG_BATTLE` 的战斗结束行会打 `时长=..s 墙钟=..s`。
+  两个数差得越多说明暂停越多；**若长期完全相等**，说明这个引擎的 `m_gameTime` 在暂停时没停走，
+  那就得改成隔一段时间采样 `m_bPaused` 自己累加（目前没做，等实测）。
+- `TICKS_PER_SEC = 1000`：**`Infinity_GetGameTicks()` 的单位是毫秒**（2026-12-05 用游戏内日志
+  `HL-IN t=` 校准：3 秒墙钟涨 2460–2940；启动到第一条 HL 正好 34 分钟 ↔ `t=1977780`）。
+  EEex 文档写的 `m_gameTime × TIMER_UPDATES_PER_SECOND(30)` 与实际不符，按 30 除会把时长放大 33 倍
+  —— 之前那次「上一场 3100 秒」实际只有约 93 秒。同一批数据里长窗口的 tick/墙钟比值中位只有 234，
+  说明**暂停时这个时钟停走**，正好满足「暂停不计、走位计入」。换引擎版本后要用日志的 `t=` 再校准一次。
 - 累计视图没有曲线（跨场无法定义时间轴），标题里只显示累计总量。
 
 实现要点（踩过的坑都在这）：
@@ -284,7 +292,7 @@ C:\tools\lua-5.2.4_Win64_bin\lua52.exe bg-eeex-combat-stats\tests\stage2_smoke.l
 dotnet run --project scripts\luajit-host --no-build -v q -- bg-eeex-combat-stats\tests\stage2_smoke.lua
 ```
 
-预期：`stage0` → `ALL PASS (8 events)`；`stage1` → `ALL PASS (battles=6, events=25)`；
+预期：`stage0` → `ALL PASS (8 events)`；`stage1` → `ALL PASS (battles=6, events=27)`；
 `stage2` → `ALL PASS (55 checks)`。
 
 ## 设计要点
