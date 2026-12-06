@@ -32,7 +32,7 @@ menu
 		area 140 142 340 28
 		enabled true
 		text "战斗统计"
-		text point 18
+		text point 19
 		text align left center
 		text color 255 255 255 255
 	}
@@ -40,10 +40,10 @@ menu
 	-- 右上：当前视图 + 战斗信息（给关闭按钮让出右侧 130px）
 	label
 	{
-		area 470 142 300 28
+		area 240 142 550 28
 		enabled true
 		text lua "gsCombatStats_PanelTitle()"
-		text point 14
+		text point 15
 		text align right center
 		text color 220 200 160 255
 	}
@@ -52,48 +52,48 @@ menu
 
 	text
 	{
-		area 140 184 170 22
+		area 140 184 120 24
 		enabled true
 		action "gsCombatStats_SetSort('name')"
 		actionAlt "gsCombatStats_SetSort('name')"
 		text lua "gsCombatStats_PanelColMember()"
-		text point 14
+		text point 15
 		text align left center
 		text color 220 200 160 255
 	}
 
 	text
 	{
-		area 316 184 90 22
+		area 268 184 88 24
 		enabled true
 		action "gsCombatStats_SetSort('out')"
 		actionAlt "gsCombatStats_SetSort('out')"
 		text lua "gsCombatStats_PanelColOut()"
-		text point 14
+		text point 15
 		text align right center
 		text color 220 200 160 255
 	}
 
 	text
 	{
-		area 420 184 180 22
+		area 364 184 224 24
 		enabled true
 		action "gsCombatStats_HeaderClick('taken')"
 		actionAlt "gsCombatStats_HeaderClick('taken')"
 		text lua "gsCombatStats_PanelColTaken()"
-		text point 12
+		text point 13
 		text align center center
 		text color 220 200 160 255
 	}
 
 	text
 	{
-		area 610 184 170 22
+		area 600 184 224 24
 		enabled true
 		action "gsCombatStats_HeaderClick('heal')"
 		actionAlt "gsCombatStats_HeaderClick('heal')"
 		text lua "gsCombatStats_PanelColHeal()"
-		text point 12
+		text point 13
 		text align center center
 		text color 220 200 160 255
 	}
@@ -832,362 +832,579 @@ menu
 
 	label
 	{
-		area 150 222 42 28
+		area 146 222 46 28
 		enabled true
 		text lua "gsCombatStats_SparkY(0)"
-		text point 10
+		text point 12
 		text align right center
 		text color 170 170 170 255
 	}
 
 	label
 	{
-		area 150 292 42 28
+		area 146 292 46 28
 		enabled true
 		text lua "gsCombatStats_SparkY(1)"
-		text point 10
+		text point 12
 		text align right center
 		text color 170 170 170 255
 	}
 
 	label
 	{
-		area 150 362 42 28
+		area 146 362 46 28
 		enabled true
 		text lua "gsCombatStats_SparkY(2)"
-		text point 10
+		text point 12
 		text align right center
 		text color 170 170 170 255
 	}
 
 	label
 	{
-		area 196 392 60 14
+		area 196 391 60 18
 		enabled true
 		text lua "gsCombatStats_SparkX(0)"
-		text point 10
+		text point 11
 		text align left center
 		text color 170 170 170 255
 	}
 
 	label
 	{
-		area 473 392 60 14
+		area 473 391 60 18
 		enabled true
 		text lua "gsCombatStats_SparkX(1)"
-		text point 10
+		text point 11
 		text align center center
 		text color 170 170 170 255
 	}
 
 	label
 	{
-		area 750 392 60 14
+		area 750 391 60 18
 		enabled true
 		text lua "gsCombatStats_SparkX(2)"
-		text point 10
+		text point 11
 		text align right center
 		text color 170 170 170 255
 	}
 
 	label
 	{
-		area  150 406 96 20
+		area  150 412 96 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(0)"
-		text point 12
+		text point 13
 		text align left center
 		text color 230 159 0 255
 	}
 
 	label
 	{
-		area  250 406 96 20
+		area  250 412 96 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(1)"
-		text point 12
+		text point 13
 		text align left center
 		text color 86 180 233 255
 	}
 
 	label
 	{
-		area  350 406 96 20
+		area  350 412 96 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(2)"
-		text point 12
+		text point 13
 		text align left center
 		text color 0 158 115 255
 	}
 
 	label
 	{
-		area  450 406 96 20
+		area  450 412 96 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(3)"
-		text point 12
+		text point 13
 		text align left center
 		text color 240 228 66 255
 	}
 
 	label
 	{
-		area  550 406 96 20
+		area  550 412 96 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(4)"
-		text point 12
+		text point 13
 		text align left center
 		text color 204 121 167 255
 	}
 
 	label
 	{
-		area  650 406 96 20
+		area  650 412 96 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(5)"
-		text point 12
+		text point 13
 		text align left center
 		text color 255 255 255 255
 	}
 
 	--------------- 队员行（固定 6 行，空位整行不画）---------------
-
+	-- 输出 / 承伤（物理·非物·召唤）/ 治疗（队·其他·被治）各占固定格子并右对齐，
+	-- 数字才像表格一样逐列对齐；数值超过 4 位由 gsCombatStats_Num 换成「K / M / B」。
 	text
 	{
-		area 316 212 90 28
+		area 268 212 88 28
 		enabled true
 		text lua "gsCombatStats_PanelOut(0)"
-		text point 15
+		text point 16
 		text align right center
 		text color 255 255 255 255
 	}
 	text
 	{
-		area 420 212 180 28
+		area 364 212 72 28
 		enabled true
-		text lua "gsCombatStats_PanelTaken(0)"
-		text point 15
-		text align center center
+		text lua "gsCombatStats_PanelTakenK(0, 1)"
+		text point 16
+		text align right center
 		text color 255 255 255 255
 	}
 	text
 	{
-		area 610 212 170 28
+		area 440 212 72 28
 		enabled true
-		text lua "gsCombatStats_PanelHeal(0)"
-		text point 15
-		text align center center
+		text lua "gsCombatStats_PanelTakenK(0, 2)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 516 212 72 28
+		enabled true
+		text lua "gsCombatStats_PanelTakenK(0, 3)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 600 212 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(0, 1)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 676 212 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(0, 2)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 752 212 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(0, 3)"
+		text point 16
+		text align right center
 		text color 255 255 255 255
 	}
 
 	text
 	{
-		area 140 212 640 28
+		area 140 212 740 28
 		enabled true
 		action "gsCombatStats_Focus(0)"
 		actionAlt "gsCombatStats_Focus(0)"
 		text lua "gsCombatStats_PanelName(0)"
-		text point 15
+		text point 16
 		text align left center
 		text color 255 255 255 255
 	}
 
 	text
 	{
-		area 316 244 90 28
+		area 268 244 88 28
 		enabled true
 		text lua "gsCombatStats_PanelOut(1)"
-		text point 15
+		text point 16
 		text align right center
 		text color 255 255 255 255
 	}
 	text
 	{
-		area 420 244 180 28
+		area 364 244 72 28
 		enabled true
-		text lua "gsCombatStats_PanelTaken(1)"
-		text point 15
-		text align center center
+		text lua "gsCombatStats_PanelTakenK(1, 1)"
+		text point 16
+		text align right center
 		text color 255 255 255 255
 	}
 	text
 	{
-		area 610 244 170 28
+		area 440 244 72 28
 		enabled true
-		text lua "gsCombatStats_PanelHeal(1)"
-		text point 15
-		text align center center
+		text lua "gsCombatStats_PanelTakenK(1, 2)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 516 244 72 28
+		enabled true
+		text lua "gsCombatStats_PanelTakenK(1, 3)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 600 244 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(1, 1)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 676 244 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(1, 2)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 752 244 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(1, 3)"
+		text point 16
+		text align right center
 		text color 255 255 255 255
 	}
 
 	text
 	{
-		area 140 244 640 28
+		area 140 244 740 28
 		enabled true
 		action "gsCombatStats_Focus(1)"
 		actionAlt "gsCombatStats_Focus(1)"
 		text lua "gsCombatStats_PanelName(1)"
-		text point 15
+		text point 16
 		text align left center
 		text color 255 255 255 255
 	}
 
 	text
 	{
-		area 316 276 90 28
+		area 268 276 88 28
 		enabled true
 		text lua "gsCombatStats_PanelOut(2)"
-		text point 15
+		text point 16
 		text align right center
 		text color 255 255 255 255
 	}
 	text
 	{
-		area 420 276 180 28
+		area 364 276 72 28
 		enabled true
-		text lua "gsCombatStats_PanelTaken(2)"
-		text point 15
-		text align center center
+		text lua "gsCombatStats_PanelTakenK(2, 1)"
+		text point 16
+		text align right center
 		text color 255 255 255 255
 	}
 	text
 	{
-		area 610 276 170 28
+		area 440 276 72 28
 		enabled true
-		text lua "gsCombatStats_PanelHeal(2)"
-		text point 15
-		text align center center
+		text lua "gsCombatStats_PanelTakenK(2, 2)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 516 276 72 28
+		enabled true
+		text lua "gsCombatStats_PanelTakenK(2, 3)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 600 276 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(2, 1)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 676 276 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(2, 2)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 752 276 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(2, 3)"
+		text point 16
+		text align right center
 		text color 255 255 255 255
 	}
 
 	text
 	{
-		area 140 276 640 28
+		area 140 276 740 28
 		enabled true
 		action "gsCombatStats_Focus(2)"
 		actionAlt "gsCombatStats_Focus(2)"
 		text lua "gsCombatStats_PanelName(2)"
-		text point 15
+		text point 16
 		text align left center
 		text color 255 255 255 255
 	}
 
 	text
 	{
-		area 316 308 90 28
+		area 268 308 88 28
 		enabled true
 		text lua "gsCombatStats_PanelOut(3)"
-		text point 15
+		text point 16
 		text align right center
 		text color 255 255 255 255
 	}
 	text
 	{
-		area 420 308 180 28
+		area 364 308 72 28
 		enabled true
-		text lua "gsCombatStats_PanelTaken(3)"
-		text point 15
-		text align center center
+		text lua "gsCombatStats_PanelTakenK(3, 1)"
+		text point 16
+		text align right center
 		text color 255 255 255 255
 	}
 	text
 	{
-		area 610 308 170 28
+		area 440 308 72 28
 		enabled true
-		text lua "gsCombatStats_PanelHeal(3)"
-		text point 15
-		text align center center
+		text lua "gsCombatStats_PanelTakenK(3, 2)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 516 308 72 28
+		enabled true
+		text lua "gsCombatStats_PanelTakenK(3, 3)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 600 308 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(3, 1)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 676 308 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(3, 2)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 752 308 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(3, 3)"
+		text point 16
+		text align right center
 		text color 255 255 255 255
 	}
 
 	text
 	{
-		area 140 308 640 28
+		area 140 308 740 28
 		enabled true
 		action "gsCombatStats_Focus(3)"
 		actionAlt "gsCombatStats_Focus(3)"
 		text lua "gsCombatStats_PanelName(3)"
-		text point 15
+		text point 16
 		text align left center
 		text color 255 255 255 255
 	}
 
 	text
 	{
-		area 316 340 90 28
+		area 268 340 88 28
 		enabled true
 		text lua "gsCombatStats_PanelOut(4)"
-		text point 15
+		text point 16
 		text align right center
 		text color 255 255 255 255
 	}
 	text
 	{
-		area 420 340 180 28
+		area 364 340 72 28
 		enabled true
-		text lua "gsCombatStats_PanelTaken(4)"
-		text point 15
-		text align center center
+		text lua "gsCombatStats_PanelTakenK(4, 1)"
+		text point 16
+		text align right center
 		text color 255 255 255 255
 	}
 	text
 	{
-		area 610 340 170 28
+		area 440 340 72 28
 		enabled true
-		text lua "gsCombatStats_PanelHeal(4)"
-		text point 15
-		text align center center
+		text lua "gsCombatStats_PanelTakenK(4, 2)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 516 340 72 28
+		enabled true
+		text lua "gsCombatStats_PanelTakenK(4, 3)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 600 340 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(4, 1)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 676 340 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(4, 2)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 752 340 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(4, 3)"
+		text point 16
+		text align right center
 		text color 255 255 255 255
 	}
 
 	text
 	{
-		area 140 340 640 28
+		area 140 340 740 28
 		enabled true
 		action "gsCombatStats_Focus(4)"
 		actionAlt "gsCombatStats_Focus(4)"
 		text lua "gsCombatStats_PanelName(4)"
-		text point 15
+		text point 16
 		text align left center
 		text color 255 255 255 255
 	}
 
 	text
 	{
-		area 316 372 90 28
+		area 268 372 88 28
 		enabled true
 		text lua "gsCombatStats_PanelOut(5)"
-		text point 15
+		text point 16
 		text align right center
 		text color 255 255 255 255
 	}
 	text
 	{
-		area 420 372 180 28
+		area 364 372 72 28
 		enabled true
-		text lua "gsCombatStats_PanelTaken(5)"
-		text point 15
-		text align center center
+		text lua "gsCombatStats_PanelTakenK(5, 1)"
+		text point 16
+		text align right center
 		text color 255 255 255 255
 	}
 	text
 	{
-		area 610 372 170 28
+		area 440 372 72 28
 		enabled true
-		text lua "gsCombatStats_PanelHeal(5)"
-		text point 15
-		text align center center
+		text lua "gsCombatStats_PanelTakenK(5, 2)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 516 372 72 28
+		enabled true
+		text lua "gsCombatStats_PanelTakenK(5, 3)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 600 372 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(5, 1)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 676 372 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(5, 2)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 752 372 72 28
+		enabled true
+		text lua "gsCombatStats_PanelHealK(5, 3)"
+		text point 16
+		text align right center
 		text color 255 255 255 255
 	}
 
 	text
 	{
-		area 140 372 640 28
+		area 140 372 740 28
 		enabled true
 		action "gsCombatStats_Focus(5)"
 		actionAlt "gsCombatStats_Focus(5)"
 		text lua "gsCombatStats_PanelName(5)"
-		text point 15
+		text point 16
 		text align left center
 		text color 255 255 255 255
 	}
@@ -1196,10 +1413,10 @@ menu
 
 	label
 	{
-		area 140 408 400 22
+		area 140 406 460 24
 		enabled true
 		text lua "gsCombatStats_PanelFooter()"
-		text point 13
+		text point 14
 		text align left center
 		text color 200 200 200 255
 	}
@@ -1211,7 +1428,7 @@ menu
 		action "gsCombatStats_SetView('acc')"
 		actionAlt "gsCombatStats_SetView('acc')"
 		text "累计"
-		text point 14
+		text point 15
 		text align center center
 		text color 255 255 255 255
 	}
@@ -1223,7 +1440,7 @@ menu
 		action "gsCombatStats_SetView('cur')"
 		actionAlt "gsCombatStats_SetView('cur')"
 		text "本场"
-		text point 14
+		text point 15
 		text align center center
 		text color 255 255 255 255
 	}
@@ -1235,7 +1452,7 @@ menu
 		action "gsCombatStats_SetView('last')"
 		actionAlt "gsCombatStats_SetView('last')"
 		text "上一场"
-		text point 14
+		text point 15
 		text align center center
 		text color 255 255 255 255
 	}
@@ -1247,7 +1464,7 @@ menu
 		action "gsCombatStats_SetView('type')"
 		actionAlt "gsCombatStats_SetView('type')"
 		text "类型"
-		text point 14
+		text point 15
 		text align center center
 		text color 255 255 255 255
 	}
@@ -1259,7 +1476,7 @@ menu
 		action "gsCombatStats_SetView('graph')"
 		actionAlt "gsCombatStats_SetView('graph')"
 		text "曲线"
-		text point 14
+		text point 15
 		text align center center
 		text color 255 255 255 255
 	}

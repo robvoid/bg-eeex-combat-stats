@@ -164,7 +164,7 @@ assert(gs.installed == true, "钩子未安装")
 assert(gs.gateActive == true, "闸门未打开")
 assert(gs.gameVersion == "2.7", "伤害钩子路径也应识别版本指纹，实际 " .. tostring(gs.gameVersion))
 assert(G_menusLoaded[1] == "gscsui", "应在 UI 载入后注册 gscsui.menu")
-assert(gs.SCHEMA == 3, "schema 应为 3（按 EEex UUID 记账）")
+assert(gs.SCHEMA == 4, "schema 应为 4（UUID 记账 + 历史最高 DPR）")
 assert(gs.healHookActive == true, "治疗钩子未安装（签名应匹配 2.7）")
 assert(gs.healVersion == "2.7", "版本指纹应识别为 2.7，实际 " .. tostring(gs.healVersion))
 assert(#jitPatches == 3, "应 patch 死区 + 入口 + 出口三处（测试里打开了出口开关）：" .. tostring(#jitPatches))
@@ -381,7 +381,7 @@ expect("累计键存在", GLOBALS["gsdmg_u11_" .. IDX.fire] == 51, tostring(GLOB
 expect("召唤物按主人落盘", GLOBALS["gsdmg_sm_u11_" .. IDX.magic] == 12, tostring(GLOBALS["gsdmg_sm_u11_" .. IDX.magic]))
 expect("召唤物合计落盘", GLOBALS["gsdmg_sum_" .. IDX.magic] == 12, tostring(GLOBALS["gsdmg_sum_" .. IDX.magic]))
 expect("召唤物承伤落盘", GLOBALS["gsdmg_tksu11"] == 12, tostring(GLOBALS["gsdmg_tksu11"]))
-expect("schema 落盘为 3", GLOBALS["gsdmg_ver"] == 3, tostring(GLOBALS["gsdmg_ver"]))
+expect("schema 落盘为 4", GLOBALS["gsdmg_ver"] == 4, tostring(GLOBALS["gsdmg_ver"]))
 
 ------------------------------------------------------------
 -- 6b) 无伤害超过 90 s，但引擎战斗计数 > 0：续场，不切
@@ -853,6 +853,76 @@ local lateBucket = S().sec["u11"] or {}
 expect("长战斗：340 秒的伤害进 340 号桶", lateBucket[340] == 30,
 	tostring(lateBucket[340]) .. " @300=" .. tostring(lateBucket[300]))
 expect("长战斗：maxSec 跟到 340", battle.maxSec == 340, tostring(battle.maxSec))
+
+------------------------------------------------------------
+-- 10j) 数字压缩：四位以内原样，超过换 K / M / B（纯 ASCII，多语言不用翻译单位）
+------------------------------------------------------------
+expect("数字：9999 原样", gsCombatStats_Num(9999) == "9999", gsCombatStats_Num(9999))
+expect("数字：10000 → 10K", gsCombatStats_Num(10000) == "10K", gsCombatStats_Num(10000))
+expect("数字：12345 → 12.3K", gsCombatStats_Num(12345) == "12.3K", gsCombatStats_Num(12345))
+expect("数字：999999 → 1M", gsCombatStats_Num(999999) == "1M", gsCombatStats_Num(999999))
+expect("数字：1234567 → 1.2M", gsCombatStats_Num(1234567) == "1.2M", gsCombatStats_Num(1234567))
+expect("数字：123456789 → 123M", gsCombatStats_Num(123456789) == "123M",
+	gsCombatStats_Num(123456789))
+expect("数字：2.5e9 → 2.5B", gsCombatStats_Num(2.5e9) == "2.5B", gsCombatStats_Num(2.5e9))
+expect("数字：负数保留符号", gsCombatStats_Num(-23456) == "-23.5K", gsCombatStats_Num(-23456))
+-- 三格拆分与合并串保持同一口径（曲线视图里这三格是空的，先切回累计）
+gsCombatStats_SetView("acc")
+expect("三格：承伤物理格", gsCombatStats_PanelTakenK(1, 1) == "12", gsCombatStats_PanelTakenK(1, 1))
+expect("三格：承伤召唤格", gsCombatStats_PanelTakenK(0, 3) == "12", gsCombatStats_PanelTakenK(0, 3))
+expect("三格：治疗被治格", gsCombatStats_PanelHealK(1, 3) == "35", gsCombatStats_PanelHealK(1, 3))
+
+------------------------------------------------------------
+-- 10k) 历史最高 DPR：累计 = 全队，类型 = 单人；两处都只报 DPR
+------------------------------------------------------------
+S().meta.loaded = true
+for k in pairs(S().peakTag) do S().peakTag[k] = nil end
+for k in pairs(S().lastSec) do S().lastSec[k] = nil end
+gsCombatStats_SetView("acc")
+battle.active = true
+battle.startTick = tickNow - 6000
+battle.lastTick = tickNow
+battle.lastDamageTick = tickNow
+for k in pairs(S().sec) do S().sec[k] = nil end
+S().sec["u11"] = { [0] = 30, [1] = 30, [2] = 30, [3] = 30, [4] = 30, [5] = 30 }
+battle.maxSec = 5
+local expTeam = math.max(S().peakTeam or 0, 180)
+local tAcc = gsCombatStats_PanelTitle()
+expect("最高 DPR：累计显示全队值",
+	tAcc:find("全队最高 DPR " .. gsCombatStats_Num(expTeam), 1, true) ~= nil, tAcc)
+expect("最高 DPR：累计不带时长/事件",
+	tAcc:find("秒", 1, true) == nil and tAcc:find("事件", 1, true) == nil, tAcc)
+
+gsCombatStats_SetView("cur")
+gsCombatStats_Focus(0)
+local expMember = math.max(S().peakTag["u11"] or 0, 180)
+local tType = gsCombatStats_PanelTitle()
+expect("最高 DPR：类型显示单人值",
+	("... " .. tType):find("最高 DPR " .. gsCombatStats_Num(expMember), 1, true) ~= nil, tType)
+expect("最高 DPR：类型不带时长/事件",
+	tType:find("秒", 1, true) == nil and tType:find("事件", 1, true) == nil, tType)
+
+------------------------------------------------------------
+-- 10l) 切场时把这一场的峰值并进历史纪录，并落盘到 GAM
+------------------------------------------------------------
+for k in pairs(S().peakTag) do S().peakTag[k] = nil end
+for k in pairs(S().sec) do S().sec[k] = nil end
+S().sec["u11"] = { [0] = 100, [1] = 100, [2] = 100, [3] = 100, [4] = 100, [5] = 100 }
+battle.active = true
+battle.startTick = G_ticks - 10000
+battle.lastTick = G_ticks - 1000
+battle.lastDamageTick = G_ticks - 100000   -- 100 s 没伤害 → 下一条事件触发超时切场
+battle.maxSec = 5
+G_ticks = G_ticks + 6000                   -- 同时跨过落盘间隔（5 s）
+local heroPeak = makeSprite(0, 100, "CHARBASE", 0x11)
+local foePeak = makeSprite(-1, 100, "dummy-peak")
+hit(makeEffect({ flags = 8 * 65536, amt = 10 }), heroPeak, foePeak, 90)
+expect("最高 DPR：切场时并入个人纪录", (S().peakTag["u11"] or 0) >= 600,
+	tostring(S().peakTag["u11"]))
+expect("最高 DPR：个人纪录落盘", GLOBALS["gsdmg_pku11"] == S().peakTag["u11"],
+	tostring(GLOBALS["gsdmg_pku11"]) .. " vs " .. tostring(S().peakTag["u11"]))
+expect("最高 DPR：全队纪录落盘", GLOBALS["gsdmg_pk"] == S().peakTeam,
+	tostring(GLOBALS["gsdmg_pk"]) .. " vs " .. tostring(S().peakTeam))
 
 G_portraits = {}
 G_members = 0

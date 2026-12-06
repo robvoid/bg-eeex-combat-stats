@@ -15,7 +15,7 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.14.4-stage1"
+gscs.VERSION = "0.16.1-stage1"
 
 -- 开关
 gscs.DEBUG_DAMAGE = false   -- 每条伤害打一行（阶段 0 的诊断用，平时关）
@@ -189,12 +189,14 @@ gscs.damageKind = damageKind
 --     gsdmg_sm_<tag>_<type>   召唤物按主人拆
 --     gsdmg_tk<tag>_<kind>    承伤（1 物理 / 2 非物理）
 --     gsdmg_tks<tag>          召唤物承伤（总数，记在主人名下）
+--     gsdmg_pk<tag>           个人历史最高 DPR（一场里的最高一轮）
+--     gsdmg_pk                全队历史最高 DPR（同一秒先按人求和再取 6 秒窗口）
 --     gsdmg_sum_<type>        召唤物合计
---     gsdmg_ver               schema 版本（3）
+--     gsdmg_ver               schema 版本（4）
 --   累计落盘；本场 / 上一场只在内存，按 tag 索引。
 ------------------------------------------------------------
 local SLOT_COUNT = 6
-local SCHEMA = 3
+local SCHEMA = 4
 local MAX_TAG = 8
 -- Infinity_GetGameTicks() 的实测单位是**毫秒**，不是 1/30 秒。
 -- 2026-12-05 用游戏内日志校准：`HL-IN t=` 隔 3 秒墙钟涨 2460–2940（≈900–980/s），
@@ -240,6 +242,11 @@ local accTakenSummon, curTakenSummon, lastTakenSummon
 -- 曲线秒桶：tag -> { [sec] = 该秒输出 }，只保留本场 / 上一场（纯内存）
 local lastSec, lastMaxSec, lastDuration = {}, 0, 0
 
+-- 历史最高 DPR（写 GAM）：全队一个数，队员各一个数
+local peakTeam = 0
+local peakTag = {}
+local peakDirty = false
+
 local meta = { loaded = false, seen = false, lastTick = 0, lastFlush = 0 }
 local dirtyTags = {}
 local sumDirty = false
@@ -256,6 +263,7 @@ local function resetMemory()
 	accTakenSummon, curTakenSummon, lastTakenSummon = {}, {}, {}
 	accSummon, curSummon, lastSummon = newRow(), newRow(), newRow()
 	lastSec, lastMaxSec, lastDuration = {}, 0, 0
+	peakTeam, peakTag, peakDirty = 0, {}, false
 	dirtyTags = {}
 	sumDirty = false
 	meta.loaded = false
@@ -273,6 +281,7 @@ local function keyTaken(tag, k)  return "gsdmg_tk" .. tag .. "_" .. k end
 local function keyTakenSummon(tag) return "gsdmg_tks" .. tag end
 local function keyHeal(tag, k)   return "gsdmg_hl" .. tag .. "_" .. k end
 local function keyHealRecv(tag)  return "gsdmg_hlr" .. tag end
+local function keyPeak(tag)      return "gsdmg_pk" .. tag end
 
 local function safeGetInt(name)
 	local ok, v = pcall(EEex_GameState_GetGlobalInt, name)
@@ -289,6 +298,8 @@ local function loadAcc()
 	accHeal, accHealRecv = {}, {}
 	accTakenSummon = {}
 	accSummon = newRow()
+	-- 换档 / 重进游戏时清掉上一份存档的最高 DPR，等 ensureTag 按 tag 重新读
+	peakTeam, peakTag, peakDirty = 0, {}, false
 
 	local ver = safeGetInt("gsdmg_ver")
 	if ver == nil then
@@ -297,19 +308,24 @@ local function loadAcc()
 		return
 	end
 	if ver ~= SCHEMA then
-		-- 旧 schema（1 = 头像槽位；2 = resref，实测恒为 CHARBASE）直接弃用；
+		-- schema 1（头像槽位）/ 2（resref，实测恒为 CHARBASE）直接弃用：键的含义变了，
 		-- 旧键留在 GAM 里不动（没有删除接口），新键从 0 起算。
-		meta.loaded = true
-		safeSetInt("gsdmg_ver", SCHEMA)
-		return
+		-- 3 → 4 只是多了「历史最高 DPR」两个键，原有键不变，照常读（不丢累计）。
+		if not ver or ver < 3 then
+			meta.loaded = true
+			safeSetInt("gsdmg_ver", SCHEMA)
+			return
+		end
 	end
 
+	peakTeam = safeGetInt("gsdmg_pk") or 0
 	for t = 1, TYPE_COUNT do
 		accSummon[t] = safeGetInt(keySum(t)) or 0
 	end
 	meta.loaded = true
 	dirtyTags = {}
 	sumDirty = false
+	if ver ~= SCHEMA then safeSetInt("gsdmg_ver", SCHEMA) end
 end
 
 -- 首次见到某个 tag 时从 GAM 读一次；之后内存为准
@@ -333,6 +349,7 @@ local function ensureTag(tag)
 		end
 		accHealRecv[tag] = safeGetInt(keyHealRecv(tag)) or 0
 		accTakenSummon[tag] = safeGetInt(keyTakenSummon(tag)) or 0
+		peakTag[tag] = safeGetInt(keyPeak(tag)) or 0
 	end
 	return a
 end
@@ -352,6 +369,7 @@ local function flushTag(tag)
 	end
 	safeSetInt(keyHealRecv(tag), accHealRecv[tag] or 0)
 	safeSetInt(keyTakenSummon(tag), accTakenSummon[tag] or 0)
+	safeSetInt(keyPeak(tag), peakTag[tag] or 0)
 	dirtyTags[tag] = nil
 end
 
@@ -365,6 +383,10 @@ local function flushAcc()
 			safeSetInt(keySum(t), accSummon[t])
 		end
 		sumDirty = false
+	end
+	if peakDirty then
+		safeSetInt("gsdmg_pk", peakTeam)
+		peakDirty = false
 	end
 	safeSetInt("gsdmg_ver", SCHEMA)
 	meta.lastFlush = meta.lastTick
@@ -471,6 +493,68 @@ end
 local slotInfo = {}
 local teamTags = {}
 local warnedTags = {}
+
+------------------------------------------------------------
+-- 最高 DPR（一场里最猛的一整轮）
+--   单人：只看自己的秒桶；全队：同一秒先按在队成员求和，再看 6 秒窗口。
+--   不满一轮的小战斗按整场算一轮（与面板「DPR 峰」同口径）。
+------------------------------------------------------------
+local function peakOfTag(map, maxSec, tag)
+	if not map then return 0 end
+	local b = map[tag]
+	if not b then return 0 end
+	local win, best, total = 0, 0, 0
+	for s = 0, maxSec or 0 do
+		local v = b[s] or 0
+		total = total + v
+		win = win + v
+		if s >= ROUND_SEC then win = win - (b[s - ROUND_SEC] or 0) end
+		if s >= ROUND_SEC - 1 and win > best then best = win end
+	end
+	if best <= 0 then best = total end
+	return best
+end
+
+local function teamPeakOf(map, maxSec)
+	if not map then return 0 end
+	local win, best, total = 0, 0, 0
+	for s = 0, maxSec or 0 do
+		local sum, old = 0, 0
+		for i = 0, SLOT_COUNT - 1 do
+			local info = slotInfo[i]
+			local b = info and map[info.tag]
+			if b then
+				sum = sum + (b[s] or 0)
+				if s >= ROUND_SEC then old = old + (b[s - ROUND_SEC] or 0) end
+			end
+		end
+		total = total + sum
+		win = win + sum - old
+		if s >= ROUND_SEC - 1 and win > best then best = win end
+	end
+	if best <= 0 then best = total end
+	return best
+end
+
+-- 一场结束时把这一场的峰值并进历史最高（换图丢弃也算：伤害已经记进累计了）
+local function absorbPeaks(map, maxSec)
+	if not map then return end
+	local tp = teamPeakOf(map, maxSec)
+	if tp > peakTeam then
+		peakTeam = tp
+		peakDirty = true
+	end
+	for i = 0, SLOT_COUNT - 1 do
+		local info = slotInfo[i]
+		if info then
+			local p = peakOfTag(map, maxSec, info.tag)
+			if p > (peakTag[info.tag] or 0) then
+				peakTag[info.tag] = p
+				dirtyTags[info.tag] = true
+			end
+		end
+	end
+end
 
 local function refreshTeam()
 	if type(EEex_Sprite_GetInPortrait) ~= "function" then return {} end
@@ -587,6 +671,7 @@ local function startBattle(now, area)
 end
 
 local function endBattle(promote)
+	if battle.active then absorbPeaks(battle.sec, battle.maxSec) end
 	if gscs.DEBUG_BATTLE and battle.active then
 		-- 时长用「引擎时钟跨度」（m_gameTime）：引擎暂停时它停走，所以暂停天然不算；
 		-- 走位 / 等 AI / 追 BOSS 这些照样计时。墙钟只作对照，用来确认差异全部来自暂停。
@@ -1052,6 +1137,8 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 
 		if now - meta.lastFlush >= FLUSH_INTERVAL then
 			refreshTeam()   -- 顺带发现换人/离队，先把离队者的增量写掉
+			-- 战斗进行中也把当前峰值并进纪录：中途存档/退游戏最多丢 5 秒
+			if battle.active then absorbPeaks(battle.sec, battle.maxSec) end
 			flushAcc()
 		end
 	end
@@ -1290,6 +1377,7 @@ function gsCombatStats_HealDone(targetSprite)
 		end
 		if now - meta.lastFlush >= FLUSH_INTERVAL then
 			refreshTeam()
+			if battle.active then absorbPeaks(battle.sec, battle.maxSec) end
 			flushAcc()
 		end
 	end
@@ -1522,6 +1610,7 @@ function gsCombatStats_GetStats()
 		lastHeal = lastHeal, lastHealRecv = lastHealRecv, lastTakenSummon = lastTakenSummon,
 		meta = meta, battle = battle, types = TYPE_NAMES, kinds = KIND_KEYS,
 		sec = battle.sec, lastSec = lastSec, lastDuration = lastDuration,
+		peakTeam = peakTeam, peakTag = peakTag,
 		party = gsCombatStats_GetParty(),
 	}
 end
@@ -1685,23 +1774,24 @@ end
 -- 队伍最猛的一轮：先把所有队员同一秒加起来，再看完整 6 秒窗口的和
 local function teamPeakDpr()
 	local map, maxSec = secSet()
-	if not map then return 0 end
-	local win, best = 0, 0
-	for s = 0, maxSec do
-		local sum, old = 0, 0
-		for i = 0, SLOT_COUNT - 1 do
-			local info = slotInfo[i]
-			local b = info and map[info.tag]
-			if b then
-				sum = sum + (b[s] or 0)
-				if s >= ROUND_SEC then old = old + (b[s - ROUND_SEC] or 0) end
-			end
-		end
-		win = win + sum - old
-		if s >= ROUND_SEC - 1 and win > best then best = win end
-	end
-	if best <= 0 then best = teamSecTotal() end   -- 战斗不满一轮
-	return best
+	return teamPeakOf(map, maxSec)
+end
+
+-- 面板用：历史最高 = 落盘的旧纪录 vs 本场 vs 上一场，取最大。
+-- 战斗结束才 absorb，但进行中/刚结束还没走到切场时也要能显示出来。
+local function allTimePeakTeam()
+	local p = peakTeam or 0
+	if battle.active then p = math.max(p, teamPeakOf(battle.sec, battle.maxSec)) end
+	p = math.max(p, teamPeakOf(lastSec, lastMaxSec))
+	return p
+end
+
+local function allTimePeakTag(tag)
+	if not tag then return 0 end
+	local p = peakTag[tag] or 0
+	if battle.active then p = math.max(p, peakOfTag(battle.sec, battle.maxSec, tag)) end
+	p = math.max(p, peakOfTag(lastSec, lastMaxSec, tag))
+	return p
 end
 
 -- 队伍平均每轮输出：优先用桶总量（含召唤物），没有曲线时退回成员行合计
@@ -1955,8 +2045,8 @@ function gsCombatStats_SparkY(k)
 	if gscs.view ~= "graph" or not meta.loaded then return "" end
 	SPARK.refresh()
 	local a = SPARK.axis
-	if k == 0 then return string.format("%d", math.floor(a + 0.5)) end
-	if k == 1 then return string.format("%d", math.floor(a / 2 + 0.5)) end
+	if k == 0 then return gsCombatStats_Num(math.floor(a + 0.5)) end
+	if k == 1 then return gsCombatStats_Num(math.floor(a / 2 + 0.5)) end
 	return "0"
 end
 
@@ -2022,6 +2112,34 @@ function gsCombatStats_PanelName(i)
 	return displayNameOf(info.sprite)
 end
 
+-- 面板数字：四位以内直接显示，再大就换「万 / 亿」。
+-- 后期累计动辄七八位，列宽是固定的，不压缩就会顶出格子。
+-- 面板数字：四位以内直接显示，再大换 K / M / B（纯 ASCII，出多语言不用翻译单位）。
+-- 后期累计动辄七八位，列宽是固定的，不压缩就会顶出格子。
+function gsCombatStats_Num(v)
+	local x = tonumber(v) or 0
+	local a = math.abs(x)
+	local s
+	if a < 9999.5 then
+		s = tostring(math.floor(a + 0.5))
+	else
+		local unit, div = "K", 1e3
+		if a >= 999.5e6 then
+			unit, div = "B", 1e9
+		elseif a >= 999.5e3 then
+			unit, div = "M", 1e6
+		end
+		local w = a / div
+		if w < 100 then
+			s = (string.format("%.1f", w):gsub("%.0$", "")) .. unit   -- 12.3K / 10K
+		else
+			s = string.format("%.0f", w) .. unit
+		end
+	end
+	if x < 0 and s ~= "0" then s = "-" .. s end
+	return s
+end
+
 function gsCombatStats_PanelOut(i)
 	if gscs.view == "graph" then return "" end
 	if gscs.view == "type" then
@@ -2031,32 +2149,47 @@ function gsCombatStats_PanelOut(i)
 		local rows = select(1, viewSet())
 		local row = rows[info.tag]
 		if not row then return "" end
-		return tostring(row[t])
+		return gsCombatStats_Num(row[t])
 	end
 	local info = panelInfo(i)
 	if not info then return "" end
-	return tostring(rowTotal(info.tag))
+	return gsCombatStats_Num(rowTotal(info.tag))
 end
 
-function gsCombatStats_PanelTaken(i)
+-- 承伤 / 治疗各拆成三格（物理·非物·召唤 / 队·其他·被治），
+-- .menu 里是三个固定右对齐的格子，数字才能像表格一样对齐
+function gsCombatStats_PanelTakenK(i, k)
 	if gscs.view == "type" or gscs.view == "graph" then return "" end
 	local info = panelInfo(i)
 	if not info then return "" end
 	local _, taken, takenSummon = viewSet()
-	local k = taken[info.tag]
-	local p = k and k[1] or 0
-	local m = k and k[2] or 0
-	local s = takenSummon[info.tag] or 0
-	return p .. " / " .. m .. " / " .. s
+	if k == 3 then return gsCombatStats_Num(takenSummon[info.tag] or 0) end
+	local t = taken[info.tag]
+	return gsCombatStats_Num((t and t[k]) or 0)
 end
 
-function gsCombatStats_PanelHeal(i)
+function gsCombatStats_PanelHealK(i, k)
 	if gscs.view == "type" or gscs.view == "graph" then return "" end
 	local info = panelInfo(i)
 	if not info then return "" end
 	local _, _, _, heal, recv = viewSet()
+	if k == 3 then return gsCombatStats_Num(recv[info.tag] or 0) end
 	local h = heal[info.tag]
-	return (h and h[1] or 0) .. " / " .. (h and h[2] or 0) .. " / " .. (recv[info.tag] or 0)
+	return gsCombatStats_Num((h and h[k]) or 0)
+end
+
+function gsCombatStats_PanelTaken(i)
+	if gscs.view == "type" or gscs.view == "graph" then return "" end
+	if not panelInfo(i) then return "" end
+	return gsCombatStats_PanelTakenK(i, 1) .. " / " .. gsCombatStats_PanelTakenK(i, 2)
+		.. " / " .. gsCombatStats_PanelTakenK(i, 3)
+end
+
+function gsCombatStats_PanelHeal(i)
+	if gscs.view == "type" or gscs.view == "graph" then return "" end
+	if not panelInfo(i) then return "" end
+	return gsCombatStats_PanelHealK(i, 1) .. " / " .. gsCombatStats_PanelHealK(i, 2)
+		.. " / " .. gsCombatStats_PanelHealK(i, 3)
 end
 
 function gsCombatStats_PanelTitle()
@@ -2084,20 +2217,22 @@ function gsCombatStats_PanelTitle()
 				if it.tag == info.tag then pos = n end
 			end
 		end
+		local peak = string.format(" · 最高 DPR %s", gsCombatStats_Num(allTimePeakTag(info.tag)))
 		if n > 1 then
-			return string.format("%s · %s (%d/%d)", label, displayNameOf(info.sprite), pos, n)
+			return string.format("%s · %s (%d/%d)%s", label, displayNameOf(info.sprite),
+				pos, n, peak)
 		end
-		return label .. " · " .. displayNameOf(info.sprite)
+		return label .. " · " .. displayNameOf(info.sprite) .. peak
 	end
 
 	if gscs.view == "graph" then
 		SPARK.refresh()
 		local _, maxSec, dur = secSet()
 		if not dur or dur <= 0 then return label .. " · 无战斗" end
-		return string.format("%s · 峰 %d 均 %d · 纵轴 %d · 每列 %d 秒", label,
-			math.floor(teamPeakDpr() + 0.5),
-			math.floor(teamAvgDpr() + 0.5),
-			math.floor(SPARK.axis + 0.5),
+		return string.format("%s · 峰 %s 均 %s · 纵轴 %s · 每列 %d 秒", label,
+			gsCombatStats_Num(teamPeakDpr()),
+			gsCombatStats_Num(teamAvgDpr()),
+			gsCombatStats_Num(SPARK.axis),
 			math.max(1, math.ceil(((maxSec or 0) + 1) / SPARK.COLS)))
 	end
 
@@ -2105,20 +2240,22 @@ function gsCombatStats_PanelTitle()
 	if gscs.view == "cur" then
 		if not battle.active then return label .. " · 无战斗" end
 		local secs = math.floor(math.max(0, battle.lastTick - battle.startTick) / TICKS_PER_SEC)
-		return string.format("%s · %d 秒 · %d 事件 · DPR 峰 %d 均 %d",
+		return string.format("%s · %d 秒 · %d 事件 · DPR 峰 %s 均 %s",
 			label, secs, battle.events,
-			math.floor(teamPeakDpr() + 0.5),
-			math.floor(teamAvgDpr() + 0.5))
+			gsCombatStats_Num(teamPeakDpr()),
+			gsCombatStats_Num(teamAvgDpr()))
 	end
 	if gscs.view == "last" then
 		local _, _, dur = secSet()
 		local secs = math.max(1, math.floor(dur + 0.5))
-		return string.format("%s · %d 秒 · DPR 峰 %d 均 %d",
+		return string.format("%s · %d 秒 · DPR 峰 %s 均 %s",
 			label, secs,
-			math.floor(teamPeakDpr() + 0.5),
-			math.floor(teamAvgDpr() + 0.5))
+			gsCombatStats_Num(teamPeakDpr()),
+			gsCombatStats_Num(teamAvgDpr()))
 	end
-	return label
+	-- 累计：只报全队历史最高一轮，不带时长 / 事件数
+	return string.format("%s · 全队最高 DPR %s", label,
+		gsCombatStats_Num(allTimePeakTeam()))
 end
 
 function gsCombatStats_PanelFooter()
@@ -2132,15 +2269,16 @@ function gsCombatStats_PanelFooter()
 		if typeRestCount == 0 then
 			return string.format("%s · 全部 %d 类 · 列头 ◀▶ 换人", displayNameOf(info.sprite), #typeList)
 		end
-		return string.format("%s · 其余 %d 类合计 %d · 列头 ◀▶ 换人",
-			displayNameOf(info.sprite), typeRestCount, typeRest)
+		return string.format("%s · 其余 %d 类合计 %s · 列头 ◀▶ 换人",
+			displayNameOf(info.sprite), typeRestCount, gsCombatStats_Num(typeRest))
 	end
 	local rows, _, _, _, _, sum = viewSet()
 	local summon = 0
 	if sum then
 		for t = 1, TYPE_COUNT do summon = summon + (sum[t] or 0) end
 	end
-	return string.format("队伍输出 %d · 召唤物 %d", partyRowTotal(rows), summon)
+	return string.format("队伍输出 %s · 召唤物 %s",
+		gsCombatStats_Num(partyRowTotal(rows)), gsCombatStats_Num(summon))
 end
 
 function gsCombatStats_SetView(v)
