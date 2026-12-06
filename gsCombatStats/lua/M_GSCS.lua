@@ -15,12 +15,13 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.11.5-stage1"
+gscs.VERSION = "0.14.4-stage1"
 
 -- 开关
 gscs.DEBUG_DAMAGE = false   -- 每条伤害打一行（阶段 0 的诊断用，平时关）
 gscs.DEBUG_TAKEN = false    -- 每条「队员承伤」打一行（承伤归类核对用）
 gscs.DEBUG_BATTLE = true    -- 战斗开始/结束各打一行
+gscs.DEBUG_SPARK = false    -- 曲线诊断：true 时每 2 秒记一行「纵轴/最大值/峰值列/每列秒数/末列秒数」
 gscs.ACTIVATE_GATE = true   -- 运行期开闸：等价于把 CONCENTR.2DA 的 CHECK_MODE 写成 EEex-LuaFunction=...
 gscs.GATE_FUNC = "gsCombatStats_CheckConcentration"
 gscs.HEAL_HOOK = true       -- 启动时自动装治疗钩子（走菜单载入回调）
@@ -204,7 +205,9 @@ local MAX_TAG = 8
 local TICKS_PER_SEC = 1000
 local BATTLE_GAP = 90 * TICKS_PER_SEC   -- 90 s 无伤害才考虑结束
 local BATTLE_MAX_IDLE = 300 * TICKS_PER_SEC -- 5 min：引擎一直说「还在打」时的硬上限
-local BATTLE_MAX_SEC = 300    -- 每秒一个曲线桶，最多 5 分钟（与硬上限对齐）
+local BATTLE_MAX_SEC = 3600   -- 曲线秒桶的上限（1 秒 1 桶，够一场 1 小时）
+                              -- 0.14.3 及以前是 300：超过 5 分钟的伤害全被夹进同一秒，
+                              -- 那一列又刚好只有 1 个有效桶（×ROUND_SEC），纵轴会一路涨到几千
 local ROUND_SEC = 6           -- 一轮 = 6 秒 = 6 个 1 秒桶（DPR 的窗口）
 local FLUSH_INTERVAL = 5 * TICKS_PER_SEC -- 累计值最多丢 5 秒
 local LOAD_JUMP = 2 * TICKS_PER_SEC -- 时间倒退超过 2 s 视为读档/新游戏
@@ -579,7 +582,7 @@ local function startBattle(now, area)
 	battle.sec = {}
 	battle.maxSec = 0
 	if gscs.DEBUG_BATTLE then
-		print(string.format("[gscs] 战斗开始 tick=%d area=%s", now, area))
+		note(string.format("[gscs] 战斗开始 tick=%d area=%s", now, area))
 	end
 end
 
@@ -591,7 +594,7 @@ local function endBattle(promote)
 		if battle.wallStart > 0 and type(os) == "table" and type(os.time) == "function" then
 			wall = os.time() - battle.wallStart
 		end
-		print(string.format("[gscs] 战斗结束 tick=%d events=%d 时长=%.0fs 墙钟=%.0fs %s",
+		note(string.format("[gscs] 战斗结束 tick=%d events=%d 时长=%.0fs 墙钟=%.0fs %s",
 			battle.lastTick, battle.events,
 			math.max(0, battle.lastTick - battle.startTick) / TICKS_PER_SEC,
 			wall,
@@ -642,7 +645,7 @@ local function tickBattle(now, area)
 	end
 
 	if gscs.DEBUG_BATTLE then
-		print(string.format("[gscs] 超时切场 idle=%d song=%d enemy=%d", idle, song, enemy))
+		note(string.format("[gscs] 超时切场 idle=%d song=%d enemy=%d", idle, song, enemy))
 	end
 	endBattle(true)
 end
@@ -997,11 +1000,15 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 			local contribTag = srcTag or ownerTag
 			if contribTag then
 				local sec = math.floor((now - battle.startTick) / TICKS_PER_SEC)
-				if sec < 0 then sec = 0 elseif sec > BATTLE_MAX_SEC then sec = BATTLE_MAX_SEC end
-				local bucket = battle.sec[contribTag]
-				if not bucket then bucket = {}; battle.sec[contribTag] = bucket end
-				bucket[sec] = (bucket[sec] or 0) + taken
-				if sec > battle.maxSec then battle.maxSec = sec end
+				-- 只记 [0, BATTLE_MAX_SEC] 这一段的单独秒桶。
+				-- 时钟倒退（读档）或超过上限时**不写桶**：夹到 0 / 上限会让整段时间的
+				-- 伤害堆进同一列，而末尾那列的有效秒数很少，归一化后就是一个越涨越高的假峰。
+				if sec >= 0 and sec <= BATTLE_MAX_SEC then
+					local bucket = battle.sec[contribTag]
+					if not bucket then bucket = {}; battle.sec[contribTag] = bucket end
+					bucket[sec] = (bucket[sec] or 0) + taken
+					if sec > battle.maxSec then battle.maxSec = sec end
+				end
 			end
 
 			local idx = typeIndex(rec.typeBits)
@@ -1526,13 +1533,13 @@ end
 ------------------------------------------------------------
 local PANEL_NAME = "GSCS_Menu"
 local PANEL_RESREF = "gscsui"
-local VIEW_LABEL = { acc = "累计", cur = "本场", last = "上一场", type = "类型", graph = "曲线" }
+local VIEW_LABEL = { acc = "累计", cur = "本场", last = "上一场", type = "类型",
+	graph = "曲线" }
 local SORT_LABEL = { out = "输出", taken = "承伤", heal = "治疗", name = "名字" }
 gscs.view = "acc"
 gscs.typeBase = "cur"    -- type 视图看哪份数据（acc / cur / last）
 gscs.focus = nil         -- type 视图聚焦的 tag
 gscs.sortKey = "out"     -- out / taken / heal / name
-gscs.fontProbeOn = false -- F11：在「曲线」视图底部显示字体测试串
 gscs.panelOpen = false
 local panelRefreshedAt = 0
 local orderAt = 0
@@ -1541,7 +1548,27 @@ local typeList = {}
 local typeRest, typeRestCount = 0, 0
 
 local function dataView()
-	if gscs.view == "type" or gscs.view == "graph" then return gscs.typeBase end
+	if gscs.view == "type" or gscs.view == "graph" then
+		local base = gscs.typeBase
+		local hasCur = battle.active == true
+		local hasLast = (lastDuration or 0) > 0
+		-- 曲线要有「按秒的桶」才有东西画：选中那份没有就换另一份。
+		-- 只对 acc 特判是不够的——「曲线 → 上一场 → 曲线」时 typeBase 会是 last，
+		-- 而这一局还没打过上一场，就会出现「图表空白 / 无战斗」。
+		if base == "last" then
+			if hasLast then return "last" end
+			if hasCur then return "cur" end
+			return "last"
+		end
+		if base == "cur" then
+			if hasCur then return "cur" end
+			if hasLast then return "last" end
+			return "cur"
+		end
+		if hasCur then return "cur" end
+		if hasLast then return "last" end
+		return "cur"
+	end
 	return gscs.view
 end
 
@@ -1721,102 +1748,267 @@ local function rebuildTypes()
 end
 
 ------------------------------------------------------------
--- 曲线：60 根 template 柱子（横轴时间，纵轴该段的每轮伤害 DPR）
--- 注入 EEex_Menu_InjectTemplateInstance，更新 EEex_Menu_SetTemplateArea
--- （内部 Infinity_SetArea，按 templateName + instanceId 找 item）。
--- 柱高 0 = 不可见，所以其它视图下不用额外隐藏。
+-- 分人曲线：6 个人画在同一坐标系里（分层块字符）
+-- .menu 里每人 ROWS 个单行 label，全部叠在同一块矩形上；
+-- 每层只在自己的格子落一个块字符，其余输出空格（空格不产生像素），
+-- 6 层就是 6 条不同颜色的线。颜色是元素属性，所以同一人的 12 行同色。
+-- 纵向 = ROWS × SUB 档（12 行 × 8 档 = 96 档）
+-- 常量全塞进一个表：主 chunk 的 local 上限是 200，别再一个一个开
 ------------------------------------------------------------
-local GRAPH_BARS = 60
-local GRAPH_X0, GRAPH_Y0, GRAPH_W, GRAPH_H = 150, 222, 620, 170
-local GRAPH_TAG = "GSCS_Bar"
-local graphStep = math.floor(GRAPH_W / GRAPH_BARS)   -- 10
-local graphReady = false
-local graphAt = 0
-local graphVals = {}
+local SPARK = {
+	-- 11 行 + 一行 X 轴刻度，正好放进 170px（11×14 = 154，余 16）
+	ROWS = 11, SUB = 8, COLS = 60,
+	BLOCKS = { "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" },
+	cache = {}, axis = 1, axisKey = nil, at = 0,
+	colorOfTag = {},   -- tag -> 颜色号 0..5（跟着人走，不跟槽位）
+	colorTag = {},     -- 颜色号 -> tag（每个 refreshTeam 重建）
+}
+SPARK.LEVELS = SPARK.ROWS * SPARK.SUB - 1     -- 95
+local sparkDbgAt = 0
 
-local FONT_PROBE_TEXT = "块 ▁▂▃▄▅▆▇█ 中 ░▒▓█ 线 ▁▂▅█▇▅▃▂▁▂▄▆█▆▄▂"
-
-local function graphReset()
-	graphReady = false
-	graphVals = {}
-	graphAt = 0
+-- 纵轴上限取 1 / 1.5 / 2 / 3 / 5 / 7 / 10 × 10^n，避免每帧换轴导致整图跳动
+function SPARK.niceCeil(v)
+	if v <= 0 then return 1 end
+	local p = 1
+	while v / p >= 10 do p = p * 10 end
+	local n = v / p
+	if n <= 1 then return p end
+	if n <= 1.5 then return 1.5 * p end
+	if n <= 2 then return 2 * p end
+	if n <= 3 then return 3 * p end
+	if n <= 5 then return 5 * p end
+	if n <= 7 then return 7 * p end
+	return 10 * p
 end
 
-local function graphEnsure()
-	if graphReady then return true end
-	if type(EEex_Menu_InjectTemplateInstance) ~= "function" then return false end
-	for i = 0, GRAPH_BARS - 1 do
-		pcall(EEex_Menu_InjectTemplateInstance, PANEL_NAME, GRAPH_TAG, i,
-			GRAPH_X0 + i * graphStep, GRAPH_Y0, graphStep - 2, 0)
+-- 颜色跟着「人」（tag / UUID），不跟槽位：换位、排序、换人都不串色。
+-- 队员离队后颜色释放，新人拿空闲色；重新入队的人若颜色还空着会拿回原来的。
+function SPARK.assignColors()
+	local used, cur = {}, {}
+	for i = 0, SLOT_COUNT - 1 do
+		local info = slotInfo[i]
+		if info then
+			cur[#cur + 1] = info.tag
+			local c = SPARK.colorOfTag[info.tag]
+			if c then used[c] = true end
+		end
 	end
-	graphReady = true
-	return true
+	local nextFree = 0
+	for idx = 1, #cur do
+		local tag = cur[idx]
+		if not SPARK.colorOfTag[tag] then
+			while used[nextFree] do nextFree = nextFree + 1 end
+			local c = nextFree % 6
+			SPARK.colorOfTag[tag] = c
+			used[c] = true
+		end
+	end
+	SPARK.colorTag = {}
+	for idx = 1, #cur do
+		local tag = cur[idx]
+		SPARK.colorTag[SPARK.colorOfTag[tag]] = tag
+	end
 end
 
-local function graphUpdate()
-	if gscs.view ~= "graph" then return end
-	local now = nowTicks()
-	if now - graphAt < 15 then return end   -- 0.5 s
-	graphAt = now
-	if not graphEnsure() then return end
+local function infoOfTag(tag)
+	if not tag then return nil end
+	for i = 0, SLOT_COUNT - 1 do
+		local info = slotInfo[i]
+		if info and info.tag == tag then return info end
+	end
+	return nil
+end
 
+-- 每列 = span 秒；列值按轮伤归一（与 60 柱曲线同一口径）
+function SPARK.build()
+	local ROWS, SUB, COLS, LEVELS = SPARK.ROWS, SPARK.SUB, SPARK.COLS, SPARK.LEVELS
 	local map, maxSec = secSet()
 	local span = 1
-	if map and maxSec and maxSec > 0 then
-		span = math.ceil((maxSec + 1) / GRAPH_BARS)
+	if maxSec and maxSec > 0 then
+		span = math.ceil((maxSec + 1) / COLS)
 		if span < 1 then span = 1 end
 	end
 
-	-- 先算每根柱子这一段的「每轮伤害」，拿到峰值再归一化高度
-	local peak = 0
-	for i = 0, GRAPH_BARS - 1 do
-		local v, n = 0, 0
-		if map then
-			for s = i * span, i * span + span - 1 do
-				if s > (maxSec or 0) then break end
-				n = n + 1
-				for m = 0, SLOT_COUNT - 1 do
-					local info = slotInfo[m]
-					local b = info and map[info.tag]
-					if b then v = v + (b[s] or 0) end
+	local valid = {}
+	for c = 0, COLS - 1 do
+		valid[c] = map ~= nil and maxSec ~= nil and (c * span) <= maxSec
+	end
+
+	SPARK.assignColors()
+	local vals, rawMax, rawCol = {}, 0, -1
+	for s = 0, SLOT_COUNT - 1 do
+		local tag = SPARK.colorTag[s]
+		local buckets = (map and tag) and map[tag] or nil
+		local row = {}
+		for c = 0, COLS - 1 do
+			local v = 0
+			if buckets and valid[c] then
+				local sum, n = 0, 0
+				for k = c * span, c * span + span - 1 do
+					if k > maxSec then break end
+					n = n + 1
+					sum = sum + (buckets[k] or 0)
+				end
+				if n > 0 then v = sum * ROUND_SEC / n end
+			end
+			row[c] = v
+			if v > rawMax then rawMax = v; rawCol = c end
+		end
+		vals[s] = row
+	end
+
+	-- 纵轴取最大值（0.14.1 起回到最大值，便于复现「单点拉爆」的观感）；
+	-- 打的过程中只升不降，换场 / 换视图才重置
+	local axis = SPARK.niceCeil(rawMax)
+	local key = gscs.view .. ":" .. tostring(battle.startTick)
+	if key == SPARK.axisKey and axis < SPARK.axis then axis = SPARK.axis end
+	SPARK.axisKey = key
+	SPARK.axis = axis
+	SPARK.dbgMax = rawMax
+	SPARK.dbgPick = rawMax
+	SPARK.dbgCol = rawCol
+	SPARK.dbgSec = maxSec or 0
+	SPARK.dbgSpan = span
+
+	local cache = {}
+	for s = 0, SLOT_COUNT - 1 do
+		local lines = {}
+		for r = 0, ROWS - 1 do lines[r] = {} end
+		if SPARK.colorTag[s] then
+			local prev = -1
+			for c = 0, COLS - 1 do
+				if not valid[c] then
+					prev = -1
+				else
+					local v = vals[s][c]
+					local h = 0
+					if v > 0 and axis > 0 then
+						h = math.floor(v / axis * LEVELS + 0.5)
+						if h < 0 then h = 0 end
+						if h > LEVELS then h = LEVELS end
+					end
+					-- 把「上一列的高度 → 这一列的高度」之间整段补满，
+					-- 否则相邻两列落差大时看起来就是一堆孤立的点（碎）
+					local lo, hi = h, prev
+					if prev < 0 then lo, hi = h, h end
+					if lo > hi then lo, hi = hi, lo end
+					for lvl = lo, hi do
+						local r = ROWS - 1 - math.floor(lvl / SUB)
+						if r < 0 then r = 0 end
+						if r > ROWS - 1 then r = ROWS - 1 end
+						if lvl == h then
+							lines[r][c] = SPARK.BLOCKS[(h % SUB) + 1]
+						else
+							lines[r][c] = "█"
+						end
+					end
+					prev = h
 				end
 			end
 		end
-		if n > 0 then v = v * ROUND_SEC / n end
-		graphVals[i] = v
-		if v > peak then peak = v end
+		local out = {}
+		for r = 0, ROWS - 1 do
+			-- 注意：table.concat 只认 1..n，列下标从 0 开始会丢掉第一列
+			local buf = {}
+			for c = 0, COLS - 1 do buf[c + 1] = lines[r][c] or " " end
+			out[r] = table.concat(buf)
+		end
+		cache[s] = out
 	end
-	if peak <= 0 then peak = 1 end
+	SPARK.cache = cache
+end
 
-	for i = 0, GRAPH_BARS - 1 do
-		local h = math.floor((graphVals[i] / peak) * GRAPH_H + 0.5)
-		if h < 0 then h = 0 end
-		pcall(EEex_Menu_SetTemplateArea, PANEL_NAME, GRAPH_TAG, i,
-			GRAPH_X0 + i * graphStep, GRAPH_Y0 + GRAPH_H - h, graphStep - 2, h)
+function SPARK.refresh()
+	if gscs.view ~= "graph" then return end
+	local now = nowTicks()
+	if now - SPARK.at < TICKS_PER_SEC / 2 and SPARK.at ~= 0 then return end
+	SPARK.at = now
+	SPARK.build()
+end
+
+-- .menu 里 72 个 label 都调这一个：gsCombatStats_Spark(series, row)
+function gsCombatStats_Spark(s, row)
+	if gscs.view ~= "graph" or not meta.loaded then return "" end
+	SPARK.refresh()
+	local lines = SPARK.cache[s]
+	local out = (lines and lines[row]) or ""
+	if gscs.DEBUG_SPARK and s == 0 and row == 0 then
+		local now = nowTicks()
+		if now - sparkDbgAt >= 2000 then
+			sparkDbgAt = now
+			local marks = 0
+			for _, ch in ipairs(SPARK.BLOCKS) do
+				local _, k = out:gsub(ch, "")
+				marks = marks + k
+			end
+			note(string.format("[gscs] SPARK dbg view=%s base=%s axis=%.0f max=%.0f col=%d span=%d sec=%d len=%d marks=%d",
+				tostring(gscs.view), tostring(gscs.typeBase), SPARK.axis,
+				SPARK.dbgMax or 0, SPARK.dbgCol or -1, SPARK.dbgSpan or 0, SPARK.dbgSec or 0,
+				#out, marks))
+		end
 	end
+	return out
+end
+
+-- 纵轴刻度：0 = 顶（axisMax）/ 1 = 中 / 2 = 底 0
+function gsCombatStats_SparkY(k)
+	if gscs.view ~= "graph" or not meta.loaded then return "" end
+	SPARK.refresh()
+	local a = SPARK.axis
+	if k == 0 then return string.format("%d", math.floor(a + 0.5)) end
+	if k == 1 then return string.format("%d", math.floor(a / 2 + 0.5)) end
+	return "0"
+end
+
+-- 横轴刻度：0 = 左 / 1 = 中 / 2 = 右，单位秒
+function gsCombatStats_SparkX(k)
+	if gscs.view ~= "graph" or not meta.loaded then return "" end
+	local _, _, dur = secSet()
+	if not dur or dur <= 0 then return "" end
+	local total = math.max(1, math.floor(dur + 0.5))
+	if k == 0 then return "0s" end
+	if k == 1 then return string.format("%ds", math.floor(total / 2)) end
+	return string.format("%ds", total)
+end
+
+-- 图例：色块 + 名字（颜色号 → 那个人；颜色在 .menu 里按颜色号静态写好）
+function gsCombatStats_SparkLegend(c)
+	if gscs.view ~= "graph" or not meta.loaded then return "" end
+	SPARK.refresh()
+	local info = infoOfTag(SPARK.colorTag[c])
+	if not info then return "" end
+	return "■ " .. displayNameOf(info.sprite)
 end
 
 function gsCombatStats_PanelHas(i)
 	if gscs.view == "type" then return typeList[i + 1] ~= nil end
+	-- 曲线 / 分人曲线都不画表格行
 	if gscs.view == "graph" then return false end
 	return panelInfo(i) ~= nil
 end
 
 -- 列头随视图变：type 视图把「队员 / 输出」换成「类型 / 数值」
 function gsCombatStats_PanelColMember()
+	if gscs.view == "graph" then return "" end
 	return (gscs.view == "type") and "类型" or "队员"
 end
 
 function gsCombatStats_PanelColOut()
+	if gscs.view == "graph" then return "" end
 	return (gscs.view == "type") and "数值" or "输出"
 end
 
 function gsCombatStats_PanelColTaken()
-	return (gscs.view == "type") and "" or "承伤 物理/非物/召唤"
+	if gscs.view == "graph" then return "" end
+	-- 类型视图里这两列本来是空的，改成换人按钮
+	if gscs.view == "type" then return "◀ 上一人" end
+	return "承伤 物理/非物/召唤"
 end
 
 function gsCombatStats_PanelColHeal()
-	return (gscs.view == "type") and "" or "治疗 队/其他/被治"
+	if gscs.view == "graph" then return "" end
+	if gscs.view == "type" then return "下一人 ▶" end
+	return "治疗 队/其他/被治"
 end
 
 function gsCombatStats_PanelName(i)
@@ -1873,7 +2065,7 @@ function gsCombatStats_PanelTitle()
 	if not meta.loaded then return label end
 	-- 每帧都会求值：队伍扫描 / 排序 / 类型明细都限到 1 秒一次
 	local now = nowTicks()
-	if now - panelRefreshedAt >= 30 then
+	if now - panelRefreshedAt >= TICKS_PER_SEC then
 		panelRefreshedAt = now
 		refreshTeam()
 		rebuildOrder()
@@ -1882,18 +2074,31 @@ function gsCombatStats_PanelTitle()
 
 	if gscs.view == "type" then
 		local info = focusInfo()
-		return label .. (info and (" · " .. displayNameOf(info.sprite)) or "")
+		if not info then return label end
+		-- 带上「第几人 / 共几人」，配合列头的 ◀ ▶ 换人
+		local n, pos = 0, 0
+		for i = 0, SLOT_COUNT - 1 do
+			local it = panelInfo(i)
+			if it then
+				n = n + 1
+				if it.tag == info.tag then pos = n end
+			end
+		end
+		if n > 1 then
+			return string.format("%s · %s (%d/%d)", label, displayNameOf(info.sprite), pos, n)
+		end
+		return label .. " · " .. displayNameOf(info.sprite)
 	end
 
 	if gscs.view == "graph" then
-		if gscs.fontProbeOn then return "字体探针 · F11 关闭" end
-		graphUpdate()
+		SPARK.refresh()
 		local _, maxSec, dur = secSet()
 		if not dur or dur <= 0 then return label .. " · 无战斗" end
-		return string.format("%s · 峰 %d 均 %d · 每柱 %d 秒", label,
+		return string.format("%s · 峰 %d 均 %d · 纵轴 %d · 每列 %d 秒", label,
 			math.floor(teamPeakDpr() + 0.5),
 			math.floor(teamAvgDpr() + 0.5),
-			math.max(1, math.ceil(((maxSec or 0) + 1) / GRAPH_BARS)))
+			math.floor(SPARK.axis + 0.5),
+			math.max(1, math.ceil(((maxSec or 0) + 1) / SPARK.COLS)))
 	end
 
 	local rows = select(1, viewSet())
@@ -1918,19 +2123,16 @@ end
 
 function gsCombatStats_PanelFooter()
 	if gscs.view == "graph" then
-		if gscs.fontProbeOn then return FONT_PROBE_TEXT end
-		local _, _, dur = secSet()
-		if not dur or dur <= 0 then return "曲线：切到「本场」或「上一场」" end
-		return string.format("纵轴 队伍 DPR（每 %d 秒一轮）· 横轴 0–%d 秒 · 每柱约 %d 秒",
-			ROUND_SEC, math.floor(dur + 0.5), math.max(1, math.ceil(dur / GRAPH_BARS)))
+		-- 这一行留给图例（6 个带色名字），轴线信息在标题里
+		return ""
 	end
 	if gscs.view == "type" then
 		local info = focusInfo()
 		if not info then return "无队员" end
 		if typeRestCount == 0 then
-			return string.format("%s · 全部 %d 类", displayNameOf(info.sprite), #typeList)
+			return string.format("%s · 全部 %d 类 · 列头 ◀▶ 换人", displayNameOf(info.sprite), #typeList)
 		end
-		return string.format("%s · 其余 %d 类合计 %d",
+		return string.format("%s · 其余 %d 类合计 %d · 列头 ◀▶ 换人",
 			displayNameOf(info.sprite), typeRestCount, typeRest)
 	end
 	local rows, _, _, _, _, sum = viewSet()
@@ -1947,10 +2149,12 @@ function gsCombatStats_SetView(v)
 		gscs.view = "type"
 		rebuildTypes()
 	elseif v == "graph" then
-		if gscs.view ~= "type" and gscs.view ~= "graph" then gscs.typeBase = gscs.view end
+		if gscs.view ~= "type" and gscs.view ~= "graph" then
+			gscs.typeBase = gscs.view
+		end
 		gscs.view = "graph"
-		graphAt = 0
-		graphUpdate()
+		SPARK.at = 0
+		SPARK.refresh()
 	elseif VIEW_LABEL[v] then
 		gscs.view = v
 		rebuildOrder()
@@ -1968,8 +2172,9 @@ function gsCombatStats_SetSort(key)
 end
 
 -- 点队员名：聚焦该队员并切到类型明细
+-- （类型 / 分人视图里整行都挂着这个回调，但那两个视图的行不是队员，直接忽略）
 function gsCombatStats_Focus(i)
-	if gscs.view == "type" then return "" end
+	if gscs.view == "type" or gscs.view == "graph" then return "" end
 	local info = panelInfo(i)
 	if info then
 		gscs.focus = info.tag
@@ -1978,6 +2183,43 @@ function gsCombatStats_Focus(i)
 		rebuildTypes()
 	end
 	return ""
+end
+
+-- 类型视图里换人（按面板显示顺序循环）
+local function cycleFocus(step)
+	if gscs.view ~= "type" then return "" end
+	refreshTeam()
+	rebuildOrder()
+	local list = {}
+	for i = 0, SLOT_COUNT - 1 do
+		local info = panelInfo(i)
+		if info then list[#list + 1] = info end
+	end
+	if #list == 0 then return "" end
+	local cur = focusInfo()
+	local pos = 1
+	for idx = 1, #list do
+		if cur and list[idx].tag == cur.tag then
+			pos = idx
+			break
+		end
+	end
+	local target = pos + (step or 1)
+	if target < 1 then target = #list end
+	if target > #list then target = 1 end
+	gscs.focus = list[target].tag
+	rebuildTypes()
+	return ""
+end
+
+-- 列头点击：类型视图里承伤/治疗两个列头变成「上一人 / 下一人」，其它视图仍是排序
+function gsCombatStats_HeaderClick(key)
+	if gscs.view == "type" then
+		if key == "taken" then return cycleFocus(-1) end
+		if key == "heal" then return cycleFocus(1) end
+		return ""
+	end
+	return gsCombatStats_SetSort(key)
 end
 
 function gsCombatStats_CycleView()
@@ -1991,7 +2233,7 @@ function gsCombatStats_CycleView()
 		rebuildTypes()
 	elseif gscs.view == "type" then
 		gscs.view = "graph"
-		graphAt = 0
+		SPARK.at = 0
 	else
 		gscs.view = "acc"
 	end
@@ -2019,7 +2261,7 @@ function gsCombatStats_PanelOpen()
 	if type(Infinity_PushMenu) ~= "function" then return "" end
 	if panelOnStack() then return "" end
 	panelRefreshedAt = 0   -- 下一次求值立刻刷新队伍
-	graphAt = 0            -- 曲线也立刻重画一次
+	SPARK.at = 0           -- 曲线也立刻重画一次
 	pcall(Infinity_PushMenu, PANEL_NAME)
 	gscs.panelOpen = true
 	return ""
@@ -2129,53 +2371,6 @@ local function fmtDefenseRows(infos, takenMap, healMap, recvMap, summonTakenMap)
 end
 
 ------------------------------------------------------------
--- 字体探针（F11）
---
--- 目的：确认面板字体（思源黑体）是否有 ▁▂▃▄▅▆▇█、是否全角等宽、
--- 60 列会不会超出 620px、以及相邻块之间有没有缝。
--- 控制台打印实测宽高；开着的期间「曲线」视图底部显示测试串。
-------------------------------------------------------------
-function gsCombatStats_FontProbe()
-	local blocks = "▁▂▃▄▅▆▇█"
-	local ascii  = " .:-=+*#%@"
-	local bars   = string.rep("█", 60)
-	local sample = "▁▂▅█▇▅▃▂▁▂▄▆█▆▄▂"
-
-	print("[gscs] === 字体探针 ===")
-	print("[gscs] 块字符 8 个：" .. blocks .. " ｜ 灰阶：" .. "░▒▓█")
-	print("[gscs] 示例折线：" .. sample)
-	print("[gscs] ASCII 10 个：[" .. ascii .. "]")
-
-	if type(EEex_Menu_GetTextWidthHeight) ~= "function" then
-		print("[gscs] 缺少 EEex_Menu_GetTextWidthHeight，无法测宽高（只能看面板那行有没有豆腐块）")
-	else
-		local fonts = { "NORMAL", "normal", "STONEBIG", "TOOLTIP" }
-		local pts   = { 8, 10, 12, 13, 14 }
-		for fi = 1, #fonts do
-			for pi = 1, #pts do
-				local font, pt = fonts[fi], pts[pi]
-				local ok,  w,  h  = pcall(EEex_Menu_GetTextWidthHeight, blocks, font, pt, false, nil)
-				local ok2, w2, h2 = pcall(EEex_Menu_GetTextWidthHeight, bars,   font, pt, false, nil)
-				local ok3, w3, h3 = pcall(EEex_Menu_GetTextWidthHeight, ascii,  font, pt, false, nil)
-				if ok and ok2 and ok3 then
-					print(string.format(
-						"[gscs] font=%-8s pt=%2d | 8块 w=%s h=%s | 60█ w=%s h=%s | ascii w=%s h=%s",
-						font, pt, tostring(w), tostring(h),
-						tostring(w2), tostring(h2), tostring(w3), tostring(h3)))
-				else
-					print(string.format("[gscs] font=%-8s pt=%2d 测量失败（字体名不存在？）", font, pt))
-				end
-			end
-		end
-	end
-
-	gscs.fontProbeOn = not gscs.fontProbeOn
-	print("[gscs] 面板测试行 " .. (gscs.fontProbeOn
-		and "已开：按 F8 开面板 → 切到「曲线」，看底部那行"
-		or "已关"))
-	return ""
-end
-
 function gsCombatStats_Dump()
 	if not meta.loaded then loadAcc() end
 	if not meta.loaded then
@@ -2304,7 +2499,10 @@ if type(EEex_GameState_AddDestroyedListener) == "function" then
 		local ok, err = pcall(gsCombatStats_PanelForceClose, "destroyed")
 		if not ok then print("[gscs] 会话销毁收面板出错：" .. tostring(err)) end
 		resetMemory()
-		graphReset()
+		SPARK.cache = {}
+		SPARK.at = 0
+		SPARK.colorOfTag = {}
+		SPARK.colorTag = {}
 		slotInfo = {}
 		teamTags = {}
 	end)
@@ -2322,18 +2520,15 @@ if type(EEex_GameState_AddInitializedListener) == "function" then
 		end)
 		gscs.panelOpen = false
 		panelRefreshedAt = 0
-		graphReset()
+		SPARK.at = 0
 		if not ok then print("[gscs] 初始化清面板栈失败（忽略）") end
 	end)
 end
 
-------------------------------------------------------------
--- F9 打印快照 / F10 手动安装治疗钩子
+-- F8 面板 / F9 打印快照
 ------------------------------------------------------------
 local F8 = (SDL_Keycode and SDL_Keycode.SDLK_F8) or 0x40000041
 local F9 = (SDL_Keycode and SDL_Keycode.SDLK_F9) or 0x40000042
-local F10 = (SDL_Keycode and SDL_Keycode.SDLK_F10) or 0x40000043
-local F11 = (SDL_Keycode and SDL_Keycode.SDLK_F11) or 0x40000044
 if type(EEex_Key_AddPressedListener) == "function" then
 	EEex_Key_AddPressedListener(function(key)
 		if key == F8 then
@@ -2342,17 +2537,6 @@ if type(EEex_Key_AddPressedListener) == "function" then
 		elseif key == F9 then
 			local ok, err = pcall(gsCombatStats_Dump)
 			if not ok then print("[gscs] Dump 出错：" .. tostring(err)) end
-		elseif key == F10 then
-			if healDisabledByFile() then
-				note("[gscs] 看到 " .. HEAL_KILL_SWITCH .. "：跳过治疗钩子")
-				return
-			end
-			print("[gscs] F10：安装治疗钩子…")
-			local ok, err = pcall(installHealHook)
-			if not ok then print("[gscs] 治疗钩子安装异常：" .. tostring(err)) end
-		elseif key == F11 then
-			local ok, err = pcall(gsCombatStats_FontProbe)
-			if not ok then print("[gscs] 字体探针出错：" .. tostring(err)) end
 		end
 	end)
 end

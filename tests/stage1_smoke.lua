@@ -642,12 +642,23 @@ expect("排序：按输出，第一行是贾希拉", gsCombatStats_PanelName(0) 
 
 gsCombatStats_SetView("type")
 expect("类型：列头改成类型", gsCombatStats_PanelColMember() == "类型")
-expect("类型：承伤列头清空", gsCombatStats_PanelColTaken() == "")
+expect("类型：承伤列头变成上一人", gsCombatStats_PanelColTaken() == "◀ 上一人",
+	tostring(gsCombatStats_PanelColTaken()))
+expect("类型：治疗列头变成下一人", gsCombatStats_PanelColHeal() == "下一人 ▶",
+	tostring(gsCombatStats_PanelColHeal()))
 expect("类型：第一行是 fire", gsCombatStats_PanelName(0) == "fire",
 	tostring(gsCombatStats_PanelName(0)))
 expect("类型：承伤/治疗列留空", gsCombatStats_PanelTaken(0) == "" and gsCombatStats_PanelHeal(0) == "")
 expect("类型：标题带聚焦者", gsCombatStats_PanelTitle():find("贾希拉") ~= nil,
 	tostring(gsCombatStats_PanelTitle()))
+-- 列头换人：▶ 到下一个人，◀ 再换回来
+local t0 = gsCombatStats_PanelTitle()
+gsCombatStats_HeaderClick("heal")
+local t1 = gsCombatStats_PanelTitle()
+gsCombatStats_HeaderClick("taken")
+local t2 = gsCombatStats_PanelTitle()
+expect("类型：列头 ▶ 换到下一个人", t1 ~= t0, t0 .. " | " .. t1)
+expect("类型：列头 ◀ 换回原人", t2 == t0, t0 .. " | " .. t2)
 gsCombatStats_SetView("acc")
 expect("类型：退出后列头还原", gsCombatStats_PanelColMember() == "队员")
 
@@ -656,36 +667,30 @@ expect("聚焦：点第 1 行切到类型", gsCombatStats_PanelColMember() == "�
 gsCombatStats_SetView("acc")
 
 ------------------------------------------------------------
--- 10d) DPS 曲线：注入 template 柱子 + 每根都更新 area
+-- 10d) 曲线 = 6 色叠画（原「分人」已并入），不再注入 template 柱子
 ------------------------------------------------------------
 gsCombatStats_SetView("cur")
 gsCombatStats_SetView("graph")
 expect("曲线：标题含曲线", gsCombatStats_PanelTitle():find("曲线") ~= nil,
 	tostring(gsCombatStats_PanelTitle()))
-expect("曲线：注入 60 根柱子", #G_injected >= 60, tostring(#G_injected))
-expect("曲线：柱子挂在 GSCS_Menu", G_injected[1] and G_injected[1].tpl == "GSCS_Bar",
-	tostring(G_injected[1] and G_injected[1].tpl))
-expect("曲线：60 根都更新了 area", G_barCalls >= 60, tostring(G_barCalls))
+expect("曲线：不再注入柱子", #G_injected == 0, tostring(#G_injected))
 expect("曲线：行数据清空", gsCombatStats_PanelHas(0) == false and gsCombatStats_PanelName(0) == "")
 expect("曲线：承伤/治疗列空", gsCombatStats_PanelTaken(0) == "" and gsCombatStats_PanelHeal(0) == "")
 
 ------------------------------------------------------------
--- 10e) 字体探针（F11）：安全降级 + 曲线底部测试行
+-- 10e) F11 不归本 mod（buffbot 用它开面板），按了应当什么都不做
 ------------------------------------------------------------
-listeners.key(0x40000044)
-expect("字体探针：F11 热键打开", gs.fontProbeOn == true)
-listeners.key(0x40000044)
-expect("字体探针：F11 再按关闭", gs.fontProbeOn == false)
+local okF11 = pcall(listeners.key, 0x40000044)
+expect("F11：不再绑定字体探针", okF11 == true)
 
-local okProbe = pcall(gsCombatStats_FontProbe)
-expect("字体探针：不报错", okProbe == true)
-expect("字体探针：开关已开", gs.fontProbeOn == true)
-expect("字体探针：曲线 footer 显示块字符", gsCombatStats_PanelFooter():find("▁") ~= nil,
-	tostring(gsCombatStats_PanelFooter()))
-expect("字体探针：标题提示", gsCombatStats_PanelTitle():find("字体探针") ~= nil,
-	tostring(gsCombatStats_PanelTitle()))
-pcall(gsCombatStats_FontProbe)
-expect("字体探针：再按一次关闭", gs.fontProbeOn == false)
+-- 10e2) F10 也不再手动补装治疗钩子（热键只剩 F8 / F9）
+local patchesBeforeF10 = #jitPatches
+gs.healHookActive = false
+local okF10 = pcall(listeners.key, 0x40000043)
+expect("F10：按下不报错", okF10 == true)
+expect("F10：不再补装治疗钩子", gs.healHookActive == false and #jitPatches == patchesBeforeF10,
+	"active=" .. tostring(gs.healHookActive) .. " patches+" .. tostring(#jitPatches - patchesBeforeF10))
+gs.healHookActive = true
 
 gsCombatStats_SetView("acc")
 expect("曲线：退出后列头还原", gsCombatStats_PanelColMember() == "队员")
@@ -741,6 +746,113 @@ expect("DPR：峰是一整轮（180 而不是每秒 30）", title:find("DPR 峰 
 expect("DPR：均是总量÷轮数", title:find("均 54") ~= nil, title)
 gsCombatStats_SetView("acc")
 S().meta.loaded = false
+
+------------------------------------------------------------
+-- 10g) 分人曲线：6 层 label 叠在同一坐标系，每列只有一个块字符
+------------------------------------------------------------
+local function blockCount(s)
+	local n = 0
+	for _, ch in ipairs({ "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" }) do
+		local _, k = s:gsub(ch, "")
+		n = n + k
+	end
+	return n
+end
+
+S().meta.loaded = true
+battle.active = true
+battle.startTick = tickNow - 60000
+battle.lastTick = tickNow
+S().sec["u11"] = { [0] = 30, [1] = 30, [2] = 30, [3] = 30, [4] = 30, [5] = 30 }
+battle.maxSec = 5
+gsCombatStats_SetView("cur")
+expect("分人曲线：其它视图不出字", gsCombatStats_Spark(0, 0) == "")
+
+gsCombatStats_SetView("graph")
+-- 整行都挂着 Focus 回调，但这个视图的行不是队员，点了不能切走
+gsCombatStats_Focus(0)
+expect("分人曲线：点行不会切走", gsCombatStats_PanelColMember() == "",
+	tostring(gsCombatStats_PanelColMember()))
+local marks, rowsOk = 0, true
+for r = 0, 10 do
+	local ln = gsCombatStats_Spark(0, r)
+	-- 空格 1 字节、全角块字符 3 字节，一列可能被「竖直连接」补满
+	if type(ln) ~= "string" or #ln < 60 or #ln > 180 then rowsOk = false end
+	marks = marks + blockCount(ln or "")
+end
+expect("分人曲线：11 行都是 60 列", rowsOk)
+-- 这一场只有 6 个桶（6 列），每列在该人的高度上落一个字
+expect("分人曲线：6 列各一个块字符", marks == 6, tostring(marks))
+expect("分人曲线：标题带纵轴", gsCombatStats_PanelTitle():find("纵轴 200") ~= nil,
+	gsCombatStats_PanelTitle())
+-- 坐标轴与图例
+expect("分人曲线：纵轴顶格 = axisMax", gsCombatStats_SparkY(0) == "200",
+	tostring(gsCombatStats_SparkY(0)))
+expect("分人曲线：纵轴底格 = 0", gsCombatStats_SparkY(2) == "0")
+expect("分人曲线：横轴从 0s 起", gsCombatStats_SparkX(0) == "0s")
+expect("分人曲线：图例有名字", gsCombatStats_SparkLegend(0):find("■") ~= nil,
+	tostring(gsCombatStats_SparkLegend(0)))
+-- 颜色跟着人（tag）走：改排序不能把颜色换到别人头上
+local legBefore = gsCombatStats_SparkLegend(0)
+gsCombatStats_SetSort("name")
+gsCombatStats_SetSort("out")
+local legAfter = gsCombatStats_SparkLegend(0)
+expect("分人曲线：排序后颜色仍跟人", legBefore == legAfter and legBefore ~= "",
+	legBefore .. " | " .. legAfter)
+gsCombatStats_SetView("acc")
+expect("分人曲线：切走后不再出字", gsCombatStats_Spark(0, 0) == "")
+S().meta.loaded = false
+
+------------------------------------------------------------
+-- 10h) 曲线换 tab 不能丢图：不管从哪一页切过来，只要有一份带秒桶的数据就要画
+------------------------------------------------------------
+S().meta.loaded = true
+gsCombatStats_SetView("cur")
+gsCombatStats_SetView("graph")
+for _, v in ipairs({ "last", "acc", "cur" }) do
+	gsCombatStats_SetView(v)
+	gsCombatStats_SetView("graph")
+	local t = gsCombatStats_PanelTitle()
+	expect("曲线：从「" .. v .. "」切过来仍有图", t:find("无战斗") == nil, t)
+end
+gsCombatStats_SetView("acc")
+S().meta.loaded = false
+
+------------------------------------------------------------
+-- 10i) 超过 5 分钟的长时间战斗：秒桶不能被夹进同一秒
+--      （0.14.3 及以前 BATTLE_MAX_SEC=300，5 分钟之后的伤害全堆在 300 号桶，
+--        该列只有 1 个有效秒 → 归一化 ×6，纵轴会一路涨到几千）
+------------------------------------------------------------
+S().meta.loaded = true
+gsCombatStats_SetView("cur")
+-- 稳态：每秒 30 点，跑 400 秒 → 每列 7 秒，180 DPR
+battle.active = true
+battle.startTick = tickNow - 400000
+battle.lastTick = tickNow
+for k in pairs(S().sec) do S().sec[k] = nil end
+S().sec["u11"] = {}
+for k = 0, 399 do S().sec["u11"][k] = 30 end
+battle.maxSec = 399
+gsCombatStats_SetView("graph")
+expect("长战斗：纵轴按稳态 DPR（200，不是几千）", gsCombatStats_SparkY(0) == "200",
+	gsCombatStats_SparkY(0))
+expect("长战斗：每列 7 秒", gsCombatStats_PanelTitle():find("每列 7 秒") ~= nil,
+	gsCombatStats_PanelTitle())
+
+-- 事件路径：第 340 秒的伤害要进 340 号桶，不能落到 300 号桶里
+local heroLate = makeSprite(0, 100, "CHARBASE", 0x11)
+local enemyLate = makeSprite(-1, 100, "dummy-late")
+G_ticks = tickNow + 40000                     -- = startTick + 340 s
+battle.startTick = tickNow - 300000
+battle.lastTick = G_ticks
+battle.lastDamageTick = G_ticks
+battle.maxSec = 0
+S().sec["u11"] = nil
+hit(makeEffect({ flags = 8 * 65536, amt = 30 }), heroLate, enemyLate, 70)
+local lateBucket = S().sec["u11"] or {}
+expect("长战斗：340 秒的伤害进 340 号桶", lateBucket[340] == 30,
+	tostring(lateBucket[340]) .. " @300=" .. tostring(lateBucket[300]))
+expect("长战斗：maxSec 跟到 340", battle.maxSec == 340, tostring(battle.maxSec))
 
 G_portraits = {}
 G_members = 0
