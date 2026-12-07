@@ -202,6 +202,33 @@ eq(set.RESREF, nil, "2DA：列头跳过")
 eq(gsCombatStats_NerfParseAllow(nil) ~= nil, true, "2DA：非字符串返回空表")
 
 ------------------------------------------------------------
+-- 白名单读取：EEex API 优先 / 两者都没有
+------------------------------------------------------------
+local fakeRows = { "SPPR101", " sppr102 ", "*", "-1", "TOOLONGXX" }
+EEex_Resource_Load2DA = function(resref)
+	if resref ~= "gsdmg_allow" then return nil end
+	return {
+		getDimensions = function() return 2, #fakeRows end,
+		getAtPoint = function(_, col, row) return fakeRows[row + 1] end,
+	}
+end
+local apiList = gsCombatStats_NerfLoadAllow()
+eq(apiList.SPPR101, true, "白名单 API：正常行")
+eq(apiList.SPPR102, true, "白名单 API：去空白 + 转大写")
+eq(apiList.TOOLONGX, true, "白名单 API：截到 8 字符")
+eq(apiList["*"], nil, "白名单 API：跳过 *")
+eq(apiList["-1"], nil, "白名单 API：跳过 -1")
+eq(gs.allowVia, "eeex", "白名单 API：来源 eeex")
+
+EEex_Resource_Load2DA = nil
+local savedIO = io
+io = nil
+local noneList = gsCombatStats_NerfLoadAllow()
+eq(next(noneList), nil, "白名单：API/io 都没有 → 空表")
+eq(gs.allowVia, "none", "白名单：来源 none")
+io = savedIO
+
+------------------------------------------------------------
 -- R4 与接线：APPLY 才写 effect
 ------------------------------------------------------------
 gs.NERF_ENABLED = true

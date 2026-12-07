@@ -1,0 +1,80 @@
+# gsCombatStats UI 文案契约
+# 列：id <TAB> key <TAB> args <TAB> maxpx <TAB> pt
+# args：- 或逗号分隔的 name:type；type ∈ name|num|int|sec|view
+# maxpx：槽位宽度减 6–8px 内边距，check_gscs_i18n.py 按保守字宽校验
+# 注意：改 id/key 必须同步所有 lang/*/ui.tra；文本由 build_gscs_i18n.py 生成 Lua
+
+200	menu.title	-	332	19
+201	menu.hotkey	-	162	11
+202	menu.close	-	102	15
+
+210	view.acc	-	84	15
+211	view.cur	-	84	15
+212	view.last	-	84	15
+213	view.type	-	84	15
+214	view.graph	-	84	15
+
+220	col.member	-	112	15
+221	col.out	-	80	15
+222	col.taken	-	216	13
+223	col.heal	-	216	13
+224	col.prev	-	216	13
+225	col.next	-	216	13
+226	col.value	-	80	15
+
+230	title.cur	view:view,sec:int,hits:int,peak:num,avg:num	498	15
+231	title.last	view:view,sec:int,peak:num,avg:num	498	15
+232	title.acc	view:view,peak:num	498	15
+233	title.type	view:view,name:name,pos:int,total:int,peak:num	498	15
+234	title.graph	view:view,peak:num,avg:num,axis:num,sec:int	498	15
+235	title.no_battle	view:view	498	15
+
+240	footer.party	party:num,summon:num	452	14
+241	footer.type.all	name:name,count:int	452	14
+242	footer.type.rest	name:name,count:int,sum:num	452	14
+
+250	misc.no_member	-	452	14
+
+260	type.crushing	-	732	16
+261	type.acid	-	732	16
+262	type.cold	-	732	16
+263	type.electricity	-	732	16
+264	type.fire	-	732	16
+265	type.piercing	-	732	16
+266	type.poison	-	732	16
+267	type.magic	-	732	16
+268	type.missile	-	732	16
+269	type.slashing	-	732	16
+270	type.magicfire	-	732	16
+271	type.magiccold	-	732	16
+272	type.stunning	-	732	16
+273	type.pure	-	732	16
+274	type.other	-	732	16
+
+300	help.title	-	498	15
+301	help.h.views	-	350	13
+302	help.views.1	-	354	11
+303	help.views.2	-	354	11
+304	help.views.3	-	354	11
+305	help.views.4	-	354	11
+306	help.views.5	-	354	11
+307	help.h.controls	-	350	13
+308	help.controls.1	-	354	11
+309	help.controls.2	-	354	11
+310	help.controls.3	-	354	11
+311	help.controls.4	-	354	11
+312	help.h.defs	-	370	13
+313	help.defs.1	-	364	11
+314	help.defs.2	-	364	11
+315	help.defs.3	-	364	11
+316	help.defs.4	-	364	11
+317	help.defs.5	-	364	11
+318	help.defs.6	-	364	11
+319	help.defs.7	-	364	11
+320	help.defs.8	-	364	11
+321	help.h.notes	-	370	13
+322	help.notes.1	-	364	11
+323	help.notes.2	-	364	11
+324	help.notes.3	-	364	11
+325	help.notes.4	-	364	11
+326	help.notes.5	-	364	11

@@ -9,4 +9,4 @@
 
 COPY ~gsCombatStats/2da/gsdmg_allow.2da~ ~override/gsdmg_allow.2da~
 
-PRINT ~[gsCombatStats] 组件2：已安装白名单 override/gsdmg_allow.2da（判定层已实现，NERF_ENABLED 默认关闭）~
+PRINT @1011

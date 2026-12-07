@@ -2,7 +2,8 @@
 
 《博德之门 II：增强版》/ EET 的 EEex 插件：**战斗伤害统计** + **超模伤害平衡**。
 
-> 当前状态：**阶段 1（统计本体）**。两个组件安装流程可用；`M_GSCS.lua` 已接上
+> 当前状态：**0.17.0**——统计本体 + 面板（F8，五视图 + 帮助页 / 排序 / 类型下钻 / DPR 峰均 /
+> 历史最高 / 分人曲线）+ **中英双语** + Part 2 削弱判定层（默认关闭）。两个组件安装流程可用；`M_GSCS.lua` 已接上
 > `CGameEffectDamage::ApplyEffect()` 的入口/出口两个 Lua 钩子，按 **15 类**（13 类 + `pure` + `other`）
 > 统计队员 / 队员召唤物的实际伤害，另外统计**队员承伤**（只分物理 / 非物理两桶）与
 > **召唤物承伤**（不分类型，单个总数，归到主人名下），
@@ -40,8 +41,14 @@
 gsCombatStats/
 ├── gsCombatStats.tp2
 ├── components/          安装逻辑（component1_stats.tpa / component2_balance.tpa）
-├── lang/schinese/       文本（UTF-8）
-├── lua/M_GSCS.lua       override 里的运行期脚本
+├── lang/
+│   ├── ui_keys.tsv      UI 文案契约（id / key / args / maxpx / pt）
+│   ├── schinese/        setup.tra（安装器）+ ui.tra（UI）
+│   └── english/         setup.tra + ui.tra
+├── lua/
+│   ├── M_GSCS.lua       运行期脚本
+│   ├── M_GSCS_I18N_zh_CN.lua   生成物（勿手改）
+│   └── M_GSCS_I18N_en_US.lua   生成物（勿手改）
 ├── menu/gscsui.menu     统计面板（EEex 自定义 UI，运行期 EEex_Menu_LoadFile 注册）
 └── 2da/gsdmg_allow.2da  削弱白名单
 tests/
@@ -51,6 +58,9 @@ tests/
 docs/
 └── EEex_伤害统计_可行性调研.md   调研与设计（含 2.6 / 2.7 双版本核对）
 ```
+
+工作区根目录另有 i18n 工具：`scripts/build_gscs_i18n.py`（tra → Lua）与
+`scripts/check_gscs_i18n.py`（过期 / 占位符 / key 引用 / 宽度预算）。
 
 ## 阶段 1：统计本体
 
@@ -136,7 +146,7 @@ docs/
 - 面板可用（**F8**）：排序 / 类型下钻 / DPR 峰值与平均 / DPR 曲线，细节见下节；
   自动清零开关还没做。
 
-## 面板（0.12.0：数据层 + 60 柱曲线 + 分人曲线）
+## 面板（0.17.0：五视图 + 帮助页 + 分人曲线）
 
 **F8** 开关。表格按固定格子排版：队员 ｜ 输出 ｜ 承伤（`物理 / 非物 / 召唤` 三格）｜ 治疗（`队 / 其他 / 被治` 三格），
 数字列一律**右对齐**，逐列对齐（0.15.0 起，之前承伤/治疗是一整串居中文本）。
@@ -155,6 +165,7 @@ docs/
 | 点队员这一行的**任意位置** | 聚焦该队员并切到「类型」：Top 6 类型 + footer 里「其余 N 类合计」 |
 | 「类型」视图里的 `◀ 上一人` / `下一人 ▶` 列头 | 直接换人；标题显示 `名字 (第几人/共几人)`，不用退回列表 |
 | 「曲线」 | 6 名队员各一条曲线**叠在同一个坐标系**里（分层块字符 + 6 色 + 坐标轴 + 图例），见下节 |
+| 「?」（右下角） | 打开/关闭帮助页：五视图说明 + 数据定义 + 操作 + 口径，22 行纯文本；帮助页里按钮变成「◀」 |
 
 **最高 DPR**（0.16.0）：`累计` 标题右边是**全队历史最高 DPR**，`类型` 标题右边是聚焦队员的**个人历史最高 DPR**，
 两处都只报 DPR，不带时长 / 事件数。口径与「DPR 峰」一致：一场里最猛的一整轮（6 秒窗口和，不满一轮按整场算）。
@@ -196,7 +207,7 @@ docs/
   label 因此必须写在「队员行」**之前**——写在后面时它们虽然输出空串不画东西，仍会盖住行的上半截，
   表现为「队员名点不动」。队员名元素也从 170 宽扩到 640 宽并挪到该行最末，整行都能点。
 - 队伍扫描、排序、类型明细都在 `gsCombatStats_PanelTitle()` 里限 1 秒一次；
-  整页约 140 个元素逐帧求值（其中 66 个是曲线 label、54 个是表格格），成本仍远低于 EEex 的卡顿阈值。
+  整页约 168 个元素逐帧求值（其中 66 个曲线 label、54 个表格格、27 个帮助/版本元素），成本仍远低于 EEex 的卡顿阈值。
 - **节流值必须按毫秒写**：0.11.5 及以前这两处写成 `15` / `30`（当年按 30 tick/s 算的），
   `TICKS_PER_SEC` 改成 1000 之后它们等于「每帧都刷」——柱子每帧调 60 次 `SetArea`、
   队伍扫描每帧跑一遍。0.12.0 起改成 `TICKS_PER_SEC / 2` 与 `TICKS_PER_SEC`。
@@ -208,6 +219,21 @@ docs/
   `Get/SetItemFunction`），HUD 一收就跟着收；② `EEex_GameState_AddDestroyedListener` 里 `Infinity_PopMenu`；
   ③ `AddInitializedListener` 清新会话脏栈。引擎不会自动清菜单栈，少了这些会出现
   「面板挂在主菜单上，再进游戏就崩」。
+
+### 多语言与帮助页（0.17.0）
+
+- 翻译源是 `lang/<weidu>/ui.tra` + `lang/ui_keys.tsv`（id ↔ key ↔ 参数 ↔ 像素预算）；构建时由
+  `scripts/build_gscs_i18n.py` 编译成 `lua/M_GSCS_I18N_zh_CN.lua` / `_en_US.lua`，**不要手改生成物**。
+- 运行期两份表都随包（EEex 自动加载 override 的 `M_*.lua`），用 `Infinity_GetINIString("Language","Text")`
+  选 `zh_CN` / `en_US`；缺 key 回退另一语言，再缺显示 `[[key]]` 并只警告一次。
+  `EEex_Menu_AddTranslationLoadedListener` 清语言缓存，切语言不用重装。
+- 校验：`python scripts/check_gscs_i18n.py --strict` 检查 id/key 对齐、`%s`/`%d` 占位符、
+  生成物是否过期、代码/菜单引用是否都存在，以及每个槽位的**宽度预算**（CJK 1.0em / 拉丁 0.7em，
+  `maxpx` 写在 tsv 里）。当前最紧的是 `title.type` 英文 94%。
+- 帮助页是第六个视图（`view=="help"`，不进 `VIEW_SET`）：右下角 `?` 切换，页面里表格/曲线全部返回空串。
+  四段共 22 行（视图 5 / 操作 4 / 数据定义 8 / 口径 5），一行一个 `text` 元素，不依赖引擎换行。
+- 几何：五个视图按钮 5×92（140/236/332/428/524），图例两行 3×190（y=408/430），
+  `?` 在 `800 434 40 24`；标题区保持 550px。
 
 ### 曲线（0.14.0）：6 条线叠在同一坐标系
 
@@ -286,13 +312,15 @@ docs/
 5. **R4** `NERF_DRYRUN` → 只记 `why`（`pct` / `cap` / `pct+cap` / `weapon` / `allow`）。
 
 白名单 `gsdmg_allow.2da` 是单列 RESREF，安装时 `COPY`，其它 mod 可以 `APPEND`；
-运行期在 `install()` 里读一次（`override/` 优先），读不到就是空表，不阻断安装。
+运行期在 `install()` 里读一次：先 `EEex_Resource_Load2DA("gsdmg_allow")`（引擎资源管理器，不依赖 io），
+失败再退回 `override/gsdmg_allow.2da` 文本解析；两者都没有就是空表，不阻断安装。
+日志会打 `来源=eeex/io/none`。
 
 > 想先观察：`NERF_ENABLED=true` + 保持 `NERF_DRYRUN=true`，
 > 日志形如 `NERF cap mode=0 amt=500->200 nd=0->0 cap=200 res=[SPPR999]`。
 > 阈值确认后再关掉 `NERF_DRYRUN` 才是真削。
 
-桩测：`tests/stage2_smoke.lua`（55 条断言，含 `APPLY` 真改写 effect 的接线）。
+桩测：`tests/stage2_smoke.lua`（63 条断言，含 `APPLY` 真改写 effect 的接线与 2DA API 读取）。
 
 ## 阶段 0：观察日志
 
@@ -347,10 +375,12 @@ C:\tools\lua-5.2.4_Win64_bin\lua52.exe bg-eeex-combat-stats\tests\stage1_smoke.l
 dotnet run --project scripts\luajit-host --no-build -v q -- bg-eeex-combat-stats\tests\stage1_smoke.lua
 C:\tools\lua-5.2.4_Win64_bin\lua52.exe bg-eeex-combat-stats\tests\stage2_smoke.lua
 dotnet run --project scripts\luajit-host --no-build -v q -- bg-eeex-combat-stats\tests\stage2_smoke.lua
+C:\Users\robov\miniconda3\python.exe scripts\build_gscs_i18n.py
+C:\Users\robov\miniconda3\python.exe scripts\check_gscs_i18n.py --strict
 ```
 
 预期：`stage0` → `ALL PASS (8 events)`；`stage1` → `ALL PASS (battles=7, events=29)`；
-`stage2` → `ALL PASS (55 checks)`。
+`stage2` → `ALL PASS (63 checks)`；i18n → `i18n OK`（worst width 94%）。
 
 ## 设计要点
 

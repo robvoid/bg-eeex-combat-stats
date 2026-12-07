@@ -147,10 +147,23 @@ memSet(0x140020C30, { 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
 
 SDL_Keycode = { SDLK_F9 = 0x40000042, SDLK_F10 = 0x40000043 }
 
+-- 语言：默认简体中文；翻译文件重载监听用来清 M_GSCS 的缓存
+local G_lang = "zh_CN"
+function Infinity_GetINIString(section, key, default)
+	if section == "Language" and key == "Text" then return G_lang end
+	return default
+end
+local G_translationListeners = {}
+function EEex_Menu_AddTranslationLoadedListener(fn)
+	G_translationListeners[#G_translationListeners + 1] = fn
+end
+
 ------------------------------------------------------------
 -- 载入被测脚本并触发 UI 载入回调
 ------------------------------------------------------------
 dofile(MOD_LUA)
+dofile("bg-eeex-combat-stats/gsCombatStats/lua/M_GSCS_I18N_zh_CN.lua")
+dofile("bg-eeex-combat-stats/gsCombatStats/lua/M_GSCS_I18N_en_US.lua")
 gsCombatStats.HEAL_HOOK = true   -- 测试里自动装一次，覆盖安装路径
 gsCombatStats.HEAL_EXIT_HOOK = true
 gsCombatStats.HEAL_HOOK_EXPERIMENTAL = true
@@ -646,7 +659,7 @@ expect("类型：承伤列头变成上一人", gsCombatStats_PanelColTaken() == 
 	tostring(gsCombatStats_PanelColTaken()))
 expect("类型：治疗列头变成下一人", gsCombatStats_PanelColHeal() == "下一人 ▶",
 	tostring(gsCombatStats_PanelColHeal()))
-expect("类型：第一行是 fire", gsCombatStats_PanelName(0) == "fire",
+expect("类型：第一行是火", gsCombatStats_PanelName(0) == gsCombatStats_T("type.fire"),
 	tostring(gsCombatStats_PanelName(0)))
 expect("类型：承伤/治疗列留空", gsCombatStats_PanelTaken(0) == "" and gsCombatStats_PanelHeal(0) == "")
 expect("类型：标题带聚焦者", gsCombatStats_PanelTitle():find("贾希拉") ~= nil,
@@ -928,7 +941,81 @@ G_portraits = {}
 G_members = 0
 
 ------------------------------------------------------------
--- 11) 没有会话（主菜单/未进游戏）时 F9 不炸、不污染 loaded
+-- 11) 多语言：zh / en / 未知语言回退 / 缺表哨兵
+------------------------------------------------------------
+G_lang = "zh_CN"
+for _, fn in ipairs(G_translationListeners) do fn() end
+expect("i18n：中文视图名", gsCombatStats_T("view.cur") == "本场", gsCombatStats_T("view.cur"))
+expect("i18n：中文类型名", gsCombatStats_T("type.fire") == "火", gsCombatStats_T("type.fire"))
+expect("i18n：中文标题格式",
+	gsCombatStats_TF("title.acc", "累计", "1.2K") == "累计 · 全队最高 DPR 1.2K",
+	gsCombatStats_TF("title.acc", "累计", "1.2K"))
+
+G_lang = "en_US"
+for _, fn in ipairs(G_translationListeners) do fn() end
+expect("i18n：英文视图名", gsCombatStats_T("view.cur") == "Current", gsCombatStats_T("view.cur"))
+expect("i18n：英文类型名", gsCombatStats_T("type.fire") == "Fire", gsCombatStats_T("type.fire"))
+expect("i18n：英文标题格式",
+	gsCombatStats_TF("title.acc", "Total", "1.2K") == "Total · team best DPR 1.2K",
+	gsCombatStats_TF("title.acc", "Total", "1.2K"))
+
+G_lang = "fr_FR"
+for _, fn in ipairs(G_translationListeners) do fn() end
+expect("i18n：未知语言回退英文", gsCombatStats_T("view.cur") == "Current", gsCombatStats_T("view.cur"))
+
+local savedTables = GSCS_L10N_TABLES
+GSCS_L10N_TABLES = nil
+expect("i18n：缺表返回哨兵", gsCombatStats_T("view.cur") == "[[view.cur]]", gsCombatStats_T("view.cur"))
+GSCS_L10N_TABLES = savedTables
+
+G_lang = "zh_CN"
+for _, fn in ipairs(G_translationListeners) do fn() end
+
+------------------------------------------------------------
+-- 12) 帮助页：? 切换、四段文本、离开时清空
+------------------------------------------------------------
+gsCombatStats_SetView("cur")
+local titleBeforeHelp = gsCombatStats_PanelTitle()
+expect("帮助：默认不在帮助页", gsCombatStats_HelpButton() == "?", gsCombatStats_HelpButton())
+gsCombatStats_ToggleHelp()
+expect("帮助：进入后按钮变返回", gsCombatStats_HelpButton() == "◀", gsCombatStats_HelpButton())
+expect("帮助：标题", gsCombatStats_PanelTitle() == "帮助", gsCombatStats_PanelTitle())
+expect("帮助：表格行清空", not gsCombatStats_PanelHas(0))
+expect("帮助：队员名清空", gsCombatStats_PanelName(0) == "")
+expect("帮助：输出清空", gsCombatStats_PanelOut(0) == "")
+expect("帮助：列头清空",
+	gsCombatStats_PanelColMember() == "" and gsCombatStats_PanelColTaken() == "")
+expect("帮助：四段标题",
+	gsCombatStats_HelpHead("views") == "视图" and gsCombatStats_HelpHead("defs") == "数据定义")
+expect("帮助：视图 5 条",
+	gsCombatStats_HelpText("views",1) ~= "" and gsCombatStats_HelpText("views",5) ~= ""
+		and gsCombatStats_HelpText("views",6) == "")
+expect("帮助：定义 8 条",
+	gsCombatStats_HelpText("defs",8) ~= "" and gsCombatStats_HelpText("defs",9) == "")
+expect("帮助：版本行", gsCombatStats_HelpVersion():find("gsCombatStats v") == 1,
+	gsCombatStats_HelpVersion())
+expect("帮助：页脚留空", gsCombatStats_PanelFooter() == "")
+gsCombatStats_ToggleHelp()
+expect("帮助：返回原视图",
+	gsCombatStats_HelpButton() == "?" and gsCombatStats_PanelTitle() == titleBeforeHelp,
+	gsCombatStats_PanelTitle())
+gsCombatStats_ToggleHelp()
+gsCombatStats_SetView("graph")
+expect("帮助：点视图按钮离开", gsCombatStats_HelpButton() == "?"
+	and gsCombatStats_PanelTitle():find("曲线") ~= nil, gsCombatStats_PanelTitle())
+
+G_lang = "en_US"
+for _, fn in ipairs(G_translationListeners) do fn() end
+gsCombatStats_ToggleHelp()
+expect("帮助：英文标题", gsCombatStats_PanelTitle() == "Help", gsCombatStats_PanelTitle())
+expect("帮助：英文条目", gsCombatStats_HelpText("views",1):find("Total") == 1,
+	gsCombatStats_HelpText("views",1))
+gsCombatStats_ToggleHelp()
+G_lang = "zh_CN"
+for _, fn in ipairs(G_translationListeners) do fn() end
+
+------------------------------------------------------------
+-- 13) 没有会话（主菜单/未进游戏）时 F9 不炸、不污染 loaded
 ------------------------------------------------------------
 listeners.destroyed()
 G_fail = true

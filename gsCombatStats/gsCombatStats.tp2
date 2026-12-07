@@ -1,12 +1,13 @@
 BACKUP ~gsCombatStats/backup~
 AUTHOR ~spark_gs_gs~
 
-VERSION ~v0.1.0~
+VERSION ~v0.17.0~
 
 AUTO_EVAL_STRINGS
 AUTO_TRA ~gsCombatStats/lang/%s~
 
 LANGUAGE ~简体中文~ ~schinese~ ~gsCombatStats/lang/schinese/setup.tra~
+LANGUAGE ~English~ ~english~ ~gsCombatStats/lang/english/setup.tra~
 
 // ---------------------------------------------------------------------------
 // 组件 1：战斗伤害统计

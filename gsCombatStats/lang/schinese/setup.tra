@@ -8,3 +8,5 @@
 @1001 = ~组件 1 需要 EEex，且务必用 InfinityLoader.exe 启动游戏。~
 @1002 = ~组件 2 只支持《博德之门 II：增强版》与 EET。~
 @1003 = ~组件 2 需要 EEex，且务必用 InfinityLoader.exe 启动游戏。~
+@1010 = ~[gsCombatStats] 组件1：已安装 override/M_GSCS.lua、gscsui.menu 与中英文语言表（F8 面板 / F9 快照）。~
+@1011 = ~[gsCombatStats] 组件2：已安装白名单 override/gsdmg_allow.2da（判定层已实现，NERF_ENABLED 默认关闭）。~

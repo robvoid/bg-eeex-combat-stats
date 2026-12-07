@@ -788,10 +788,11 @@ uuid 取不到 → resref 非空且不是 CHARBASE → tag = 小写、非 [a-z0-
    若引擎说还在打，就继续续场；连续 5 min 没有有效伤害则无视信号强制结束。
 3. **强制结束**：区域 resref 变化（换图）、读档 → 直接结束并丢弃。
 
-时间用 `Infinity_GetGameTicks()`（30 ticks/s，**暂停时冻结**），不要用 wall clock——
-否则暂停挂着不动也会「结束战斗」。
+时间用 `Infinity_GetGameTicks()`（**实测单位是毫秒**，`TICKS_PER_SEC=1000`；暂停时冻结——
+2026-12-05 用游戏日志的 `t=` 校准，见 2.6），不要用 wall clock——否则暂停挂着不动也会「结束战斗」。
 
-DPS = `总伤害 / max(1, (结束tick - 开始tick)/30)`；只统计有伤害的成员。
+DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 起面板改报 DPR**
+（6 秒一轮，见 2.6）；只统计有伤害的成员。
 
 **阶段 1 实现（2026-12-03，2026-12-03 晚修正切场阈值）**：
 
@@ -836,7 +837,7 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/30)`；只统计有伤害的
 ```
 
 - 只要「最高值」就维护一个 6 格环形缓冲，每过 1 秒算一次 6 格之和；每个队员 6 格，开销可忽略。
-- 想同时画 DPS 曲线，就保留整场的每秒数组（30 分钟 = 1800 格/人，仍是很小的扁平数组）。
+- 想同时画曲线，就保留整场的每秒数组（30 分钟 = 1800 格/人，仍是很小的扁平数组）。
 - 展示用「峰值 6 秒伤害」比「第 X 轮」更诚实：两个队员的轮次本来就不对齐。
 
 口径注意：
@@ -854,7 +855,7 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/30)`；只统计有伤害的
 1. **累计**（读落盘的 `acc` / `accSummon` / `accTaken` / `accTakenSummon`）：队员 × 15 类，
    可排序；显示总量、占比、每人合计，右侧附承伤：物理 / 非物理两列 + **召唤物承伤**（单个数），
    底部单独一行「召唤物合计」（可展开成按主人拆）。
-2. **上一场**（读 `last`）：同样的表 + 战斗时长 / DPS / 峰值 6 秒伤害，同样带召唤物与承伤行。
+2. **上一场**（读 `last`）：同样的表 + 战斗时长 / DPR 峰·均 / 历史最高 DPR，同样带召唤物与承伤行。
 3. **拦截**（Part 2 用，见 3.4）。
 
 **输出和承伤分开展示**：15 类输出 + 3 个承伤数并排还能看；治疗再加一列「提供治疗」
@@ -864,8 +865,8 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/30)`；只统计有伤害的
 离队者的行仍然留在内存/GAM 里（回队继续累加），只是不显示。
 「上一场」也做同样的过滤——累加按身份，展示才按队伍，两件事分开。
 
-**已落地（0.10.0 初版 → 0.11.0 数据层 + 曲线）**：单页 + 五个视图按钮
-（累计 / 本场 / 上一场 / 类型 / 曲线），**F8** 开关。
+**已落地（0.10.0 初版 → 0.17.0 五视图 + 帮助页 + 中英双语 + 分人曲线）**：单页 + 五个视图按钮
+（累计 / 本场 / 上一场 / 类型 / 曲线）+ 右下角 `?` 帮助页，**F8** 开关。
 
 | 项 | 做法 |
 |---|---|
@@ -873,16 +874,20 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/30)`；只统计有伤害的
 | 注册 | 运行期在 `EEex_Menu_AddAfterMainFileLoadedListener` 回调里 `EEex_Menu_LoadFile("gscsui")`；**`.menu` 放进 override 不会自动加载**，`M_*.lua` 顶层也不能调引擎函数 |
 | 打开 | `Infinity_PushMenu("GSCS_Menu")`（参数是 .menu 里的 `name`，不是文件名）；关闭用 `Infinity_PopMenu`，右上角按钮 |
 | 布局 | 800×360（`120 130` 起）：队员 ｜ 输出合计 ｜ 承伤 `物理 / 非物 / 召唤` ｜ 治疗 `队 / 其他 / 被治`；底部显示队伍/召唤物输出合计 |
-| 数据 | `gsCombatStats_PanelName/Out/Taken/Heal(i)` 由 `text lua` 逐帧求值；空位返回空串（不用 `enabled lua`，避开未验证语法） |
-| 频率 | 队伍扫描限 1 秒一次（`PanelTitle()` 里节流），否则 24 个元素各扫一遍；整页 ≈27 个元素，成本远低于卡顿阈值 |
+| 数据 | `gsCombatStats_PanelName/Out/TakenK/HealK(i)` 由 `text lua` 逐帧求值；空位返回空串（不用 `enabled lua`，避开未验证语法） |
+| 频率 | 队伍扫描 / 排序 / 类型下钻限 1 秒一次（`PanelTitle()` 里节流）；曲线字符串 0.5 秒重建一次；整页 ≈168 个元素（66 个曲线 label + 54 个表格格 + 27 个帮助/版本元素），远低于卡顿阈值 |
 | 状态判断 | `Infinity_IsMenuOnStack` 优先，本地 `gscs.panelOpen` 只做回退 |
 | 排序 | 点列头循环（输出 → 承伤 → 治疗 → 名字）；`order[i]` 只改显示顺序，记账仍按 tag；名字升序，其余降序 |
 | 类型下钻 | 点队员名 → 类型视图：Top 6 类型 + footer「其余 N 类合计」；数据源是进视图前的 `acc/cur/last`（`gscs.typeBase`） |
-| DPS | 每秒一个桶（`Infinity_GetGameTicks()/30`，暂停冻结）；峰值 = 6 秒滑窗（180 ticks）；平均 = 总输出 ÷ 战斗秒数；累计不显示 |
-| 曲线 | `.menu` 里 `template { label { rectangle 1 } name "GSCS_Bar" }`；首次进曲线视图时 `EEex_Menu_InjectTemplateInstance(菜单, 模板, i, x, y, w, h)` 注入 60 个实例，之后每 0.5 s 用 `EEex_Menu_SetTemplateArea` 改每根柱子的 y/h（h=0 即不可见） |
+| DPR | 每秒一个桶（`Infinity_GetGameTicks()` 实测是毫秒，`TICKS_PER_SEC=1000`；暂停停走）；峰 = 6 秒窗口（`ROUND_SEC=6`）和，不满一轮按整场算；均 = 总输出 ÷ 轮数；累计不显示 |
+| 曲线 | 0.14.0 起不再注入 template 柱：`.menu` 里 **66 个单行 label**（6 人 × 11 行）叠在同一块矩形上，各自 `text lua` + `text color`，块字符按格分层；60 列自适应秒数，共用纵轴 + X/Y 刻度 + 图例。运行期零 `SetArea` |
+| 多语言 | `lang/*/ui.tra` + `lang/ui_keys.tsv` 是翻译源；构建期由 `scripts/build_gscs_i18n.py` 编成 `lua/M_GSCS_I18N_zh_CN.lua` / `_en_US.lua`。运行期两份表都随包（EEex 自动加载 `M_*.lua`），按 `Infinity_GetINIString("Language","Text")` 选，缺 key 回退另一语言；不依赖 io |
+| 帮助页 | `view == "help"` 的第六视图（不进 `VIEW_SET`），右下 `?` 开关；四段 22 行，一行一个 `text` 元素，不依赖引擎换行；help 下表格/曲线函数返回空串 |
 | **会话结束** | 三层：① 挂 `WORLD_ACTIONBAR` 的 `onClose`（`EEex_Menu_Find` + `Get/SetItemFunction`，先收面板再调原回调）——HUD 一收就跟着收，最早；② `EEex_GameState_AddDestroyedListener` 里 `Infinity_PopMenu` 兜底；③ `EEex_GameState_AddInitializedListener` 清新会话脏栈。面板函数在 `meta.loaded == false` 时不碰任何引擎对象 |
 
-**曲线可行性依据（2026-12-04 核对源码）**：
+**曲线方案演变（2026-12-04 核对源码；2026-12-06 改版）**：下面这组依据对应 0.11–0.13 的
+60 柱 template 方案；0.14.0 已拆掉实例注入，改成字符分层（见 `README.md` 的曲线小节）。
+保留这段是为了记住当时核对过的 API 面：
 
 - `EEex_Menu_InjectTemplateInstance(menuName, templateName, instanceId, x, y, w, h)`（`EEex_Menu.lua:374`）
   与 `EEex_Menu_SetTemplateArea(...)`（`:394`，内部 `Infinity_SetArea`）就是运行时改几何的入口。
@@ -894,25 +899,26 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/30)`；只统计有伤害的
 - 限制：`SetTemplateArea` 每次要遍历 `menu.items` 找 `templateName + instanceId`，
   60 根 × 0.5 s 的量级可以接受；**渲染效果只能进游戏看**，桩测只能验证注入次数与 `SetArea` 调用次数。
 
-**尚未做**：tooltip 明细、拦截页、面板内清空本场、曲线刻度/颜色（`rectangle` 只有引擎预置样式）。
+**尚未做**：tooltip 明细、拦截页、面板内清空本场、进战斗自动清零开关；
+曲线目前是**线性轴** + 1-2-5 取整（`niceCeil`），**对数轴与低 DPR 阈值**（见 2.6.1）尚未实现。
 
 ### 2.6.1 图表形态与字体（2026-12-04）
 
-当前曲线是 60 根**单色**柱，画队伍合计。目标形态是「**每人一条折线 + 不同颜色**」，
-实现走 **sparkline**：每人一个 `text lua` 元素（各自 `text color`），一行 60 个块字符，6 行叠放。
+当前曲线（0.14.0 起）已实现当初的目标形态：**每人一条线 + 6 色**叠加在同一坐标系
+（66 个单行 label 分层、60 列、共用纵轴），下面是设计取舍与**尚未落实的两点**。
 
 - **字体**：思源黑体（Source Han Sans，字重待测）。块字符 `▁▂▃▄▅▆▇█` 是全角 1em 等宽，逐列严格对齐；
   ASCII 字符在思源黑体里是**比例宽度**，所以**不能**用 `- | / \` 拼折线（必然错位）。
-- **采样**：60 列（620px ÷ 10–13px/字符），3–5 分钟战斗 ≈ 每列 3–5 秒，取该段**平均 DPS**；
+- **采样**：60 列（620px ÷ 10–13px/字符），3–5 分钟战斗 ≈ 每列 3–5 秒，取该段**平均 DPR**；
   「峰值 6 秒」继续用文字显示。
-- **刻度**：块字符只有 8 级高度，线性轴会把 10 DPS 压成一两级，必须用 `log(1+dps)`；
-  低于 `max×0.5%`（或 <1）的点不画，避免辅助职业的噪声线。
+- **刻度（待做）**：块字符只有 8 级高度，线性轴会把 10 DPR 压成一两级，需要 `log(1+dpr)`；
+  低于 `max×0.5%`（或 <1）的点不画，避免辅助职业的噪声线。**当前仍是线性 + `niceCeil`**。
 - **接缝**：Light/Thin 字重下相邻 `█` 会露 1px 亮缝、整行变虚线；至少 Regular，Medium 更稳。
-- **验证**：F11 探针 → 打印 `EEex_Menu_GetTextWidthHeight` 的实测宽高（字体名 × 8/10/12/13/14 pt），
-  并在「曲线」视图底部显示样例串，确认字形存在、宽度、接缝。
+- **验证（已删）**：曾用 F11 探针打印 `EEex_Menu_GetTextWidthHeight` 的实测宽高与样例串，
+  确认字形/宽度/接缝后已移除；换字体时要重新加回这一段再测。
 
-> 为什么不用 BAM 细线：72×6 个 template 实例，每 0.5 s 刷新都要 `SetTemplateArea` 遍历 `menu.items`
-> （约 500 项），量级偏重；sparkline 只有 6 个 `text` 元素，零资源、零注入。
+> 为什么不用 BAM 细线：旧的 60 柱 template 方案每 0.5 s 刷新都要 `SetTemplateArea` 遍历 `menu.items`
+> （约 500 项），量级偏重；sparkline 只有 66 个静态 `text` 元素，零注入、零 `SetArea`。
 
 实现：`.menu` + `text lua`，`enabled` 里做 4~10 Hz 限频刷新（buffbot 的注释在
 `BuffBot.menu:30-40`，限频实现 `BfBotExe.lua:2316-2330`）。打开方式：actionbar 旁按钮
@@ -931,6 +937,24 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/30)`；只统计有伤害的
   触发点用钩子 #1 的第一条伤害事件（不是 `enabled` 轮询），并在关闭时置 `panelOpen=false`；
   注意别在玩家正翻页时硬弹，先判断面板是否可见。
 - 关键：**面板关不关都不影响统计与削弱**——那是钩子 1/2 的事，与 UI 无关。
+
+### 2.6.2 多语言与帮助页（2026-12-07）
+
+- 翻译源：`lang/ui_keys.tsv`（id / key / args / maxpx / pt）+ `lang/<weidu>/ui.tra`
+  （`@id = ~文本~`，单行）。构建脚本 `scripts/build_gscs_i18n.py` 生成
+  `lua/M_GSCS_I18N_zh_CN.lua` / `_en_US.lua`（`GSCS_L10N_TABLES[lang] = {key=text}`）。
+  生成物提交进仓库、**不要手改**；`scripts/check_gscs_i18n.py` 校验过期、key 对齐、
+  `%s`/`%d` 占位符、代码/菜单引用与宽度预算（CJK 1.0em / 拉丁 0.7em）。
+- 运行期：EEex 自动加载 override 里的 `M_*.lua`，两份表都随包；`gsCombatStats_T/TF`
+  在第一次 UI 求值时用 `Infinity_GetINIString("Language","Text")` 选 `zh_CN`/`en_US`，
+  缺 key 回退另一语言，再缺返回 `[[key]]` 并只警告一次；`EEex_Menu_AddTranslationLoadedListener`
+  清缓存，切语言不用重装。**不依赖 io**，也没有加 LuaJIT 组件。
+- 为什么不用运行期 tra：buffbot 那条路要 io（无 LuaJIT 只能英文）；安装期生成又要处理
+  Lua 转义与卸载残留。构建期生成是「翻译者仍只改 tra」与「运行期零解析」的交点。
+- 帮助页：`view == "help"` 的第六视图，右下 `?` 开关；四段 22 行（视图 / 操作 / 数据定义 / 口径），
+  一行一个 `text`，不依赖引擎换行；`PanelTitle` 显示「帮助 / Help」，表格与曲线在 help 下返回空串。
+- 宽度：视图按钮 5×92、图例两行 3×190、`?` 在 `800 434`；`title.*` 把视图名作为第一个 `%s`
+  收进格式串，校验器能算整行。当前最紧 `title.type` 英文 94%。
 
 ### 2.7 性能（实测数据）
 
@@ -967,11 +991,14 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/30)`；只统计有伤害的
 > - R3：`cap = min(NERF_ABS_CAP, NERF_HP_FACTOR × 目标最大HP)`，两值任一为 0 时用另一个；
 >   先缩 `m_numDice = floor(max(0, cap-数值)/骰面)`，再 `m_effectAmount = min(数值, cap)`。
 > - R4：`NERF_DRYRUN` 时返回「会改成什么」但只累加计数（`gscs.nerfCounters`），不写 effect。
-> - 白名单在 `install()` 里读一次 `override/gsdmg_allow.2da`（读不到即空表，不阻断安装）。
+> - 白名单在 `install()` 里读一次：优先 `EEex_Resource_Load2DA("gsdmg_allow")` +
+>   `getAtPoint(0,y)`（不依赖 io，走引擎的 override 优先级）；API 不可用才退回读
+>   `override/gsdmg_allow.2da` 文本；两者都没有就是空表（不阻断安装）。`gscs.allowVia` 记录来源。
 >
-> 桩测 `tests/stage2_smoke.lua`（55 条断言）覆盖：白名单大小写/截断、范围外、基础武器跳过 R3、
+> 桩测 `tests/stage2_smoke.lua`（63 条断言）覆盖：白名单大小写/截断、范围外、基础武器跳过 R3、
 > 绝对/相对上限、缩骰数、`room` 为负、百分比归一与系数、`mode 4` 不归一、纯骰子伤害、
-> 2DA 解析，以及 `APPLY` 真改写 effect 的接线。双运行时 `ALL PASS (55 checks)`。
+> 2DA 文本解析 + EEex API 读取（假 C2DArray）+ API/io 都缺，以及 `APPLY` 真改写 effect 的接线。
+> 双运行时 `ALL PASS (63 checks)`。
 
 **R2 为什么要做**：百分比是绕过抗性的（1.5 表），也是「百分比超模」的根源；
 归一成普通伤害后，抗性、豁免、难度全部重新生效——这才是有意义的削弱。
@@ -990,6 +1017,8 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/30)`；只统计有伤害的
 
 白名单放 **2DA**（例如 `gsdmg_allow.2da`：一列 resref），安装时 `COPY`，其它 mod 可以 `APPEND`。
 Lua 启动时读一次进哈希表，事件里只做 O(1) 查表。
+读取顺序：`EEex_Resource_Load2DA`（引擎资源管理器，override 优先、不依赖 io）→
+io 文本解析（老 EEex 兜底）→ 空表 + 警告；日志里会打来源（`来源=eeex/io/none`）。
 
 > 阳炎爆的显示名 strref 是 `2664`（`ni tlk-search 阳炎` 实测），但**不要写死 SPL resref**：
 > 不同版本/改版可能不同，安装时按已知 resref 或名称表填入 2DA。
@@ -1084,7 +1113,7 @@ end
 |---|---|---|
 | 0 | 只观察：接钩子、把每次伤害打成一行日志（`sourceType` / `sourceRes` / `mode` / raw / HP差） | 确认字段与口径，收集真实数据；**顺带确定 3.2 的「无来源」判据是否成立** |
 | 1 | Part 1 统计本体：队员×15 类累计 + 承伤两桶 + 召唤物 + 本场 + 上一场 + 落盘 | 统计可用（面板留到 1.5） |
-| 1.5 | 面板（累计 / 上一场 / 拦截三页） | 0.11.0 出单页**五视图**：排序 / 类型下钻 / DPS 峰值·平均 / 60 柱曲线（F8）；tooltip / 拦截页未做 |
+| 1.5 | 面板（累计 / 上一场 / 拦截三页） | 0.17.0 单页**五视图 + 帮助页**：排序 / 类型下钻 / DPR 峰值·平均 / 历史最高 DPR / **分人曲线** / 中英双语（F8）；tooltip / 拦截页未做 |
 | 1.6 | 治疗（提供者 2 桶 + 被治疗，见 2.2.2） | 汇编钩子已装；0.8.2 起默认入账（`HEAL_ACCOUNT=true`），无来源的再生类自愈只计数不入账 |
 | 2 | Part 2 **观察模式**：只记录「会削成什么」 | 0.11.0 出**判定层**（`gsCombatStats_NerfClassify` + `gsdmg_allow.2da`），默认 `NERF_ENABLED=false`；桩测 `stage2_smoke` 覆盖 |
 | 3 | Part 2 真削：R1 白名单 + R2 归一 + R3 上限 | 判定层已就绪，等真实战斗的观察数据校准阈值后再打开 |
@@ -1114,10 +1143,11 @@ end
 桩测 `tests/stage1_smoke.lua` 覆盖队员输出、召唤物归属、敌人打队员、超时切换、换图丢弃、
 读档重载、pure/other/组合归类、承伤分类与负值剔除、**召唤物承伤归主人（敌方召唤物不计）**、
 **换位后数字跟 tag 走**、**同 tag 冲突加后缀**、F9 身份行与承伤行，双运行时 `ALL PASS`。
-**尚未做**：面板排序 / 下钻 / tooltip / 拦截页、读档回调的精确识别、
-手动清空本场/进战斗自动清零的开关；
+**尚未做**：tooltip 明细 / 拦截页、进战斗自动清零的开关、曲线的对数轴与低 DPR 阈值；
+读档回调仍是「时间倒退 / 前跳 4 小时」启发式，不是精确识别；
 Part 2 的**判定层已实现（默认关闭 + 观察）**，真削（写回 effect 上线）未开。
-治疗入账自 0.8.2 起默认开启（见 2.2.2）。
+治疗入账自 0.8.2 起默认开启（见 2.2.2）；面板五视图 / 排序 / 下钻 / 分人曲线（0.16.x）
+与中英双语 + 帮助页（0.17.0）均已落地，见 §2.6 / §2.6.2。
 
 > **Panel 生命周期（2026-12-04）**：面板现在是三层收法——`WORLD_ACTIONBAR.onClose`
 > 主路径（HUD 一收就跟着收）+ `EEex_GameState_AddDestroyedListener` 兜底 +

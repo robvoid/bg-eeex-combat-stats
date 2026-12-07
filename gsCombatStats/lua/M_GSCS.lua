@@ -1,6 +1,8 @@
 -- gsCombatStats —— 战斗伤害统计 / 超模伤害削弱
--- 阶段 1：统计本体（队员 × 伤害类型、队员承伤、召唤物归属、本场 / 上一场、落盘），暂不含面板。
--- 记账维度：EEex UUID（队员的 m_resref 恒为 CHARBASE，区分不了人），落盘 schema 3，见设计文档 2.3.1。
+-- 组成：统计本体（队员 × 伤害类型、队员承伤、召唤物归属、本场 / 上一场、落盘）
+--       + 面板（F8：五视图 / 排序 / 类型下钻 / DPR 峰均 / 历史最高 / 分人曲线）
+--       + 削弱判定层（默认 NERF_ENABLED=false，只判定不写回）。
+-- 记账维度：EEex UUID（队员的 m_resref 恒为 CHARBASE，区分不了人），落盘 schema 4，见设计文档 2.3.1。
 --
 -- 目标版本：BG2EE 2.6.6.0 / 2.7.3.0（验证基线 EEex v1.3.1）
 --
@@ -15,7 +17,49 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.16.1-stage1"
+gscs.VERSION = "0.17.0"
+
+------------------------------------------------------------
+-- 多语言取词
+--   语言表由 override/M_GSCS_I18N_<lang>.lua 注册进 GSCS_L10N_TABLES；
+--   EEex 会加载 override 里所有 M_*.lua，所以不需要 io / DoFile。
+--   本文件顶层不调引擎函数：语言在第一次取词时才读，菜单求值时引擎已就绪。
+------------------------------------------------------------
+local L10N_FALLBACK = { "en_US", "zh_CN" }
+local langCache = nil
+local missingWarned = {}
+
+local function langNow()
+	if langCache then return langCache end
+	local lang = ""
+	if type(Infinity_GetINIString) == "function" then
+		local ok, v = pcall(Infinity_GetINIString, "Language", "Text", "")
+		if ok and type(v) == "string" then lang = v end
+	end
+	langCache = lang
+	return lang
+end
+
+function gsCombatStats_T(key)
+	local tables = GSCS_L10N_TABLES
+	if type(tables) == "table" then
+		local t = tables[langNow()]
+		if t and t[key] then return t[key] end
+		for i = 1, #L10N_FALLBACK do
+			t = tables[L10N_FALLBACK[i]]
+			if t and t[key] then return t[key] end
+		end
+	end
+	if not missingWarned[key] then
+		missingWarned[key] = true
+		print("[gscs] missing i18n key: " .. tostring(key))
+	end
+	return "[[" .. tostring(key) .. "]]"
+end
+
+function gsCombatStats_TF(key, ...)
+	return string.format(gsCombatStats_T(key), ...)
+end
 
 -- 开关
 gscs.DEBUG_DAMAGE = false   -- 每条伤害打一行（阶段 0 的诊断用，平时关）
@@ -787,26 +831,52 @@ function gsCombatStats_NerfParseAllow(text)
 	return set
 end
 
--- 读一次白名单（override 优先）。读不到就当空表：白名单是「额外豁免」，
--- 空表只会让更多伤害进入削弱，不会让 mod 崩。
-function gsCombatStats_NerfLoadAllow()
+-- 优先用 EEex 的资源 API 读 2DA（不依赖 io、走引擎的 override 优先级）；
+-- 读不到再退回文本解析。空表只会让更多伤害进入削弱，不会让 mod 崩。
+local function nerfAllowFrom2DA()
+	if type(EEex_Resource_Load2DA) ~= "function" then return nil end
+	local ok, arr = pcall(EEex_Resource_Load2DA, "gsdmg_allow")
+	if not ok or not arr then return nil end
+	local okDim, _, sizeY = pcall(function() return arr:getDimensions() end)
+	if not okDim or type(sizeY) ~= "number" or sizeY <= 0 then return nil end
 	local list = {}
-	if type(io) == "table" and type(io.open) == "function" then
-		local paths = { "override/gsdmg_allow.2da", "gsdmg_allow.2da" }
-		for i = 1, 2 do
-			local ok, f = pcall(io.open, paths[i], "r")
-			if ok and f then
-				local okRead, text = pcall(f.read, f, "*a")
-				pcall(f.close, f)
-				if okRead and type(text) == "string" and #text > 0 then
-					list = gsCombatStats_NerfParseAllow(text)
-					break
+	for y = 0, sizeY - 1 do
+		local okCell, v = pcall(function() return arr:getAtPoint(0, y) end)
+		if okCell and type(v) == "string" then
+			v = v:gsub("^%s+", ""):gsub("%s+$", "")
+			if v ~= "" and v ~= "*" and v ~= "-1" then
+				list[v:sub(1, 8):upper()] = true
+			end
+		end
+	end
+	return list
+end
+
+function gsCombatStats_NerfLoadAllow()
+	local list = nerfAllowFrom2DA()
+	local via = "eeex"
+	if not list then
+		list = {}
+		via = "none"
+		if type(io) == "table" and type(io.open) == "function" then
+			local paths = { "override/gsdmg_allow.2da", "gsdmg_allow.2da" }
+			for i = 1, 2 do
+				local ok, f = pcall(io.open, paths[i], "r")
+				if ok and f then
+					local okRead, text = pcall(f.read, f, "*a")
+					pcall(f.close, f)
+					if okRead and type(text) == "string" and #text > 0 then
+						list = gsCombatStats_NerfParseAllow(text)
+						via = "io"
+						break
+					end
 				end
 			end
 		end
 	end
 	allowList = list
 	gscs.allowList = list
+	gscs.allowVia = via
 	return list
 end
 
@@ -1622,9 +1692,21 @@ end
 ------------------------------------------------------------
 local PANEL_NAME = "GSCS_Menu"
 local PANEL_RESREF = "gscsui"
-local VIEW_LABEL = { acc = "累计", cur = "本场", last = "上一场", type = "类型",
-	graph = "曲线" }
-local SORT_LABEL = { out = "输出", taken = "承伤", heal = "治疗", name = "名字" }
+local VIEW_SET = { acc = true, cur = true, last = true, type = true, graph = true }
+local SORT_SET = { out = true, taken = true, heal = true, name = true }
+local TYPENAME_KEYS = {
+	"type.crushing", "type.acid", "type.cold", "type.electricity", "type.fire",
+	"type.piercing", "type.poison", "type.magic", "type.missile", "type.slashing",
+	"type.magicfire", "type.magiccold", "type.stunning", "type.pure", "type.other",
+}
+local function viewLabel(v)
+	if v == "help" then return gsCombatStats_T("help.title") end
+	return gsCombatStats_T("view." .. tostring(v))
+end
+local function typeName(t)
+	local key = TYPENAME_KEYS[t]
+	return key and gsCombatStats_T(key) or "?"
+end
 gscs.view = "acc"
 gscs.typeBase = "cur"    -- type 视图看哪份数据（acc / cur / last）
 gscs.focus = nil         -- type 视图聚焦的 tag
@@ -1841,7 +1923,7 @@ end
 -- 分人曲线：6 个人画在同一坐标系里（分层块字符）
 -- .menu 里每人 ROWS 个单行 label，全部叠在同一块矩形上；
 -- 每层只在自己的格子落一个块字符，其余输出空格（空格不产生像素），
--- 6 层就是 6 条不同颜色的线。颜色是元素属性，所以同一人的 12 行同色。
+-- 6 层就是 6 条不同颜色的线。颜色是元素属性，所以同一人的 11 行同色。
 -- 纵向 = ROWS × SUB 档（12 行 × 8 档 = 96 档）
 -- 常量全塞进一个表：主 chunk 的 local 上限是 200，别再一个一个开
 ------------------------------------------------------------
@@ -2016,7 +2098,8 @@ function SPARK.refresh()
 	SPARK.build()
 end
 
--- .menu 里 72 个 label 都调这一个：gsCombatStats_Spark(series, row)
+-- .menu 里 66 个 label（6 人 × 11 行）都调这一个：gsCombatStats_Spark(series, row)
+-- 另有 3 个纵轴刻度、3 个横轴刻度、6 个图例，走下面的 SparkY/SparkX/SparkLegend。
 function gsCombatStats_Spark(s, row)
 	if gscs.view ~= "graph" or not meta.loaded then return "" end
 	SPARK.refresh()
@@ -2073,39 +2156,39 @@ end
 function gsCombatStats_PanelHas(i)
 	if gscs.view == "type" then return typeList[i + 1] ~= nil end
 	-- 曲线 / 分人曲线都不画表格行
-	if gscs.view == "graph" then return false end
+	if gscs.view == "graph" or gscs.view == "help" then return false end
 	return panelInfo(i) ~= nil
 end
 
 -- 列头随视图变：type 视图把「队员 / 输出」换成「类型 / 数值」
 function gsCombatStats_PanelColMember()
-	if gscs.view == "graph" then return "" end
-	return (gscs.view == "type") and "类型" or "队员"
+	if gscs.view == "graph" or gscs.view == "help" then return "" end
+	return (gscs.view == "type") and gsCombatStats_T("view.type") or gsCombatStats_T("col.member")
 end
 
 function gsCombatStats_PanelColOut()
-	if gscs.view == "graph" then return "" end
-	return (gscs.view == "type") and "数值" or "输出"
+	if gscs.view == "graph" or gscs.view == "help" then return "" end
+	return (gscs.view == "type") and gsCombatStats_T("col.value") or gsCombatStats_T("col.out")
 end
 
 function gsCombatStats_PanelColTaken()
-	if gscs.view == "graph" then return "" end
+	if gscs.view == "graph" or gscs.view == "help" then return "" end
 	-- 类型视图里这两列本来是空的，改成换人按钮
-	if gscs.view == "type" then return "◀ 上一人" end
-	return "承伤 物理/非物/召唤"
+	if gscs.view == "type" then return gsCombatStats_T("col.prev") end
+	return gsCombatStats_T("col.taken")
 end
 
 function gsCombatStats_PanelColHeal()
-	if gscs.view == "graph" then return "" end
-	if gscs.view == "type" then return "下一人 ▶" end
-	return "治疗 队/其他/被治"
+	if gscs.view == "graph" or gscs.view == "help" then return "" end
+	if gscs.view == "type" then return gsCombatStats_T("col.next") end
+	return gsCombatStats_T("col.heal")
 end
 
 function gsCombatStats_PanelName(i)
-	if gscs.view == "graph" then return "" end
+	if gscs.view == "graph" or gscs.view == "help" then return "" end
 	if gscs.view == "type" then
 		local t = typeList[i + 1]
-		return t and (TYPE_NAMES[t] or "?") or ""
+		return t and typeName(t) or ""
 	end
 	local info = panelInfo(i)
 	if not info then return "" end
@@ -2141,7 +2224,7 @@ function gsCombatStats_Num(v)
 end
 
 function gsCombatStats_PanelOut(i)
-	if gscs.view == "graph" then return "" end
+	if gscs.view == "graph" or gscs.view == "help" then return "" end
 	if gscs.view == "type" then
 		local t = typeList[i + 1]
 		local info = focusInfo()
@@ -2159,7 +2242,7 @@ end
 -- 承伤 / 治疗各拆成三格（物理·非物·召唤 / 队·其他·被治），
 -- .menu 里是三个固定右对齐的格子，数字才能像表格一样对齐
 function gsCombatStats_PanelTakenK(i, k)
-	if gscs.view == "type" or gscs.view == "graph" then return "" end
+	if gscs.view == "type" or gscs.view == "graph" or gscs.view == "help" then return "" end
 	local info = panelInfo(i)
 	if not info then return "" end
 	local _, taken, takenSummon = viewSet()
@@ -2169,7 +2252,7 @@ function gsCombatStats_PanelTakenK(i, k)
 end
 
 function gsCombatStats_PanelHealK(i, k)
-	if gscs.view == "type" or gscs.view == "graph" then return "" end
+	if gscs.view == "type" or gscs.view == "graph" or gscs.view == "help" then return "" end
 	local info = panelInfo(i)
 	if not info then return "" end
 	local _, _, _, heal, recv = viewSet()
@@ -2179,21 +2262,22 @@ function gsCombatStats_PanelHealK(i, k)
 end
 
 function gsCombatStats_PanelTaken(i)
-	if gscs.view == "type" or gscs.view == "graph" then return "" end
+	if gscs.view == "type" or gscs.view == "graph" or gscs.view == "help" then return "" end
 	if not panelInfo(i) then return "" end
 	return gsCombatStats_PanelTakenK(i, 1) .. " / " .. gsCombatStats_PanelTakenK(i, 2)
 		.. " / " .. gsCombatStats_PanelTakenK(i, 3)
 end
 
 function gsCombatStats_PanelHeal(i)
-	if gscs.view == "type" or gscs.view == "graph" then return "" end
+	if gscs.view == "type" or gscs.view == "graph" or gscs.view == "help" then return "" end
 	if not panelInfo(i) then return "" end
 	return gsCombatStats_PanelHealK(i, 1) .. " / " .. gsCombatStats_PanelHealK(i, 2)
 		.. " / " .. gsCombatStats_PanelHealK(i, 3)
 end
 
 function gsCombatStats_PanelTitle()
-	local label = VIEW_LABEL[gscs.view] or "?"
+	local view = gscs.view
+	local label = viewLabel(view)
 	-- 会话已销毁（退出到主菜单）时不能碰引擎对象，否则面板还会被画一帧就崩
 	if not meta.loaded then return label end
 	-- 每帧都会求值：队伍扫描 / 排序 / 类型明细都限到 1 秒一次
@@ -2202,10 +2286,12 @@ function gsCombatStats_PanelTitle()
 		panelRefreshedAt = now
 		refreshTeam()
 		rebuildOrder()
-		if gscs.view == "type" then rebuildTypes() end
+		if view == "type" then rebuildTypes() end
 	end
 
-	if gscs.view == "type" then
+	if view == "help" then return gsCombatStats_T("help.title") end
+
+	if view == "type" then
 		local info = focusInfo()
 		if not info then return label end
 		-- 带上「第几人 / 共几人」，配合列头的 ◀ ▶ 换人
@@ -2217,83 +2303,158 @@ function gsCombatStats_PanelTitle()
 				if it.tag == info.tag then pos = n end
 			end
 		end
-		local peak = string.format(" · 最高 DPR %s", gsCombatStats_Num(allTimePeakTag(info.tag)))
-		if n > 1 then
-			return string.format("%s · %s (%d/%d)%s", label, displayNameOf(info.sprite),
-				pos, n, peak)
-		end
-		return label .. " · " .. displayNameOf(info.sprite) .. peak
+		return gsCombatStats_TF("title.type", label, displayNameOf(info.sprite),
+			pos, n, gsCombatStats_Num(allTimePeakTag(info.tag)))
 	end
 
-	if gscs.view == "graph" then
+	if view == "graph" then
 		SPARK.refresh()
 		local _, maxSec, dur = secSet()
-		if not dur or dur <= 0 then return label .. " · 无战斗" end
-		return string.format("%s · 峰 %s 均 %s · 纵轴 %s · 每列 %d 秒", label,
+		if not dur or dur <= 0 then
+			return gsCombatStats_TF("title.no_battle", label)
+		end
+		return gsCombatStats_TF("title.graph", label,
 			gsCombatStats_Num(teamPeakDpr()),
 			gsCombatStats_Num(teamAvgDpr()),
 			gsCombatStats_Num(SPARK.axis),
 			math.max(1, math.ceil(((maxSec or 0) + 1) / SPARK.COLS)))
 	end
 
-	local rows = select(1, viewSet())
-	if gscs.view == "cur" then
-		if not battle.active then return label .. " · 无战斗" end
+	if view == "cur" then
+		if not battle.active then
+			return gsCombatStats_TF("title.no_battle", label)
+		end
 		local secs = math.floor(math.max(0, battle.lastTick - battle.startTick) / TICKS_PER_SEC)
-		return string.format("%s · %d 秒 · %d 事件 · DPR 峰 %s 均 %s",
-			label, secs, battle.events,
+		return gsCombatStats_TF("title.cur", label, secs, battle.events,
 			gsCombatStats_Num(teamPeakDpr()),
 			gsCombatStats_Num(teamAvgDpr()))
 	end
-	if gscs.view == "last" then
+	if view == "last" then
 		local _, _, dur = secSet()
 		local secs = math.max(1, math.floor(dur + 0.5))
-		return string.format("%s · %d 秒 · DPR 峰 %s 均 %s",
-			label, secs,
+		return gsCombatStats_TF("title.last", label, secs,
 			gsCombatStats_Num(teamPeakDpr()),
 			gsCombatStats_Num(teamAvgDpr()))
 	end
 	-- 累计：只报全队历史最高一轮，不带时长 / 事件数
-	return string.format("%s · 全队最高 DPR %s", label,
+	return gsCombatStats_TF("title.acc", label,
 		gsCombatStats_Num(allTimePeakTeam()))
 end
 
 function gsCombatStats_PanelFooter()
-	if gscs.view == "graph" then
-		-- 这一行留给图例（6 个带色名字），轴线信息在标题里
+	if gscs.view == "graph" or gscs.view == "help" then
+		-- 曲线页这一行留给图例；帮助页不用页脚
 		return ""
 	end
 	if gscs.view == "type" then
 		local info = focusInfo()
-		if not info then return "无队员" end
+		if not info then return gsCombatStats_T("misc.no_member") end
 		if typeRestCount == 0 then
-			return string.format("%s · 全部 %d 类 · 列头 ◀▶ 换人", displayNameOf(info.sprite), #typeList)
+			return gsCombatStats_TF("footer.type.all", displayNameOf(info.sprite), #typeList)
 		end
-		return string.format("%s · 其余 %d 类合计 %s · 列头 ◀▶ 换人",
-			displayNameOf(info.sprite), typeRestCount, gsCombatStats_Num(typeRest))
+		return gsCombatStats_TF("footer.type.rest", displayNameOf(info.sprite),
+			typeRestCount, gsCombatStats_Num(typeRest))
 	end
 	local rows, _, _, _, _, sum = viewSet()
 	local summon = 0
 	if sum then
 		for t = 1, TYPE_COUNT do summon = summon + (sum[t] or 0) end
 	end
-	return string.format("队伍输出 %s · 召唤物 %s",
+	return gsCombatStats_TF("footer.party",
 		gsCombatStats_Num(partyRowTotal(rows)), gsCombatStats_Num(summon))
 end
 
+------------------------------------------------------------
+-- 帮助页：第六个视图，? 按钮开关；四段纯文本，一行一个 key
+------------------------------------------------------------
+gscs.helpBack = "cur"
+
+local HELP_HEADS = {
+	views = "help.h.views",
+	controls = "help.h.controls",
+	defs = "help.h.defs",
+	notes = "help.h.notes",
+}
+local HELP_VIEW_KEYS = {
+	"help.views.1", "help.views.2", "help.views.3", "help.views.4", "help.views.5",
+}
+local HELP_CONTROL_KEYS = {
+	"help.controls.1", "help.controls.2", "help.controls.3", "help.controls.4",
+}
+local HELP_DEF_KEYS = {
+	"help.defs.1", "help.defs.2", "help.defs.3", "help.defs.4",
+	"help.defs.5", "help.defs.6", "help.defs.7", "help.defs.8",
+}
+local HELP_NOTE_KEYS = {
+	"help.notes.1", "help.notes.2", "help.notes.3", "help.notes.4", "help.notes.5",
+}
+local HELP_LINES = {
+	views = HELP_VIEW_KEYS,
+	controls = HELP_CONTROL_KEYS,
+	defs = HELP_DEF_KEYS,
+	notes = HELP_NOTE_KEYS,
+}
+
+function gsCombatStats_HelpHead(group)
+	if gscs.view ~= "help" then return "" end
+	local key = HELP_HEADS[group]
+	return key and gsCombatStats_T(key) or ""
+end
+
+function gsCombatStats_HelpText(group, i)
+	if gscs.view ~= "help" then return "" end
+	local keys = HELP_LINES[group]
+	local key = keys and keys[i]
+	return key and gsCombatStats_T(key) or ""
+end
+
+function gsCombatStats_HelpButton()
+	return (gscs.view == "help") and "◀" or "?"
+end
+
+function gsCombatStats_HelpVersion()
+	if gscs.view ~= "help" then return "" end
+	return "gsCombatStats v" .. tostring(gscs.VERSION)
+end
+
+function gsCombatStats_ToggleHelp()
+	if gscs.view == "help" then
+		local back = gscs.helpBack
+		if back ~= "acc" and back ~= "cur" and back ~= "last"
+			and back ~= "type" and back ~= "graph" then
+			back = "cur"
+		end
+		gscs.view = back
+		if back == "type" then
+			rebuildTypes()
+		elseif back == "graph" then
+			SPARK.at = 0
+			SPARK.refresh()
+		end
+	else
+		gscs.helpBack = gscs.view
+		gscs.view = "help"
+	end
+	return ""
+end
+
 function gsCombatStats_SetView(v)
+	local origin = gscs.view
+	if origin == "help" then origin = gscs.helpBack end
 	if v == "type" then
-		if gscs.view ~= "type" then gscs.typeBase = gscs.view end
+		if origin == "acc" or origin == "cur" or origin == "last" then
+			gscs.typeBase = origin
+		end
 		gscs.view = "type"
 		rebuildTypes()
 	elseif v == "graph" then
-		if gscs.view ~= "type" and gscs.view ~= "graph" then
-			gscs.typeBase = gscs.view
+		if origin == "acc" or origin == "cur" or origin == "last" then
+			gscs.typeBase = origin
 		end
 		gscs.view = "graph"
 		SPARK.at = 0
 		SPARK.refresh()
-	elseif VIEW_LABEL[v] then
+	elseif VIEW_SET[v] then
 		gscs.view = v
 		rebuildOrder()
 	end
@@ -2302,7 +2463,7 @@ end
 
 -- 点列头循环：输出 → 承伤 → 治疗 → 名字 → 输出
 function gsCombatStats_SetSort(key)
-	if SORT_LABEL[key] then
+	if SORT_SET[key] then
 		gscs.sortKey = key
 		rebuildOrder()
 	end
@@ -2312,7 +2473,7 @@ end
 -- 点队员名：聚焦该队员并切到类型明细
 -- （类型 / 分人视图里整行都挂着这个回调，但那两个视图的行不是队员，直接忽略）
 function gsCombatStats_Focus(i)
-	if gscs.view == "type" or gscs.view == "graph" then return "" end
+	if gscs.view == "type" or gscs.view == "graph" or gscs.view == "help" then return "" end
 	local info = panelInfo(i)
 	if info then
 		gscs.focus = info.tag
@@ -2582,7 +2743,8 @@ local function install()
 	local allowCount = 0
 	for _ in pairs(allow) do allowCount = allowCount + 1 end
 	gscs.allowCount = allowCount
-	note("[gscs] 削弱白名单 " .. allowCount .. " 条；NERF_ENABLED=" .. tostring(gscs.NERF_ENABLED)
+	note("[gscs] 削弱白名单 " .. allowCount .. " 条（来源=" .. tostring(gscs.allowVia)
+		.. "）；NERF_ENABLED=" .. tostring(gscs.NERF_ENABLED)
 		.. " DRYRUN=" .. tostring(gscs.NERF_DRYRUN))
 
 	local origStart = EEex_Sprite_Hook_OnDamageEffectStartingCalculations
@@ -2704,6 +2866,16 @@ if type(EEex_Menu_AddAfterMainFileLoadedListener) == "function" then
 			gscs.menuLoaded = false
 			note("[gscs] 缺少 EEex_Menu_LoadFile，面板不可用")
 		end
+
+		-- 语言表由 override/M_GSCS_I18N_<lang>.lua 自动加载；切语言时清缓存
+		if type(EEex_Menu_AddTranslationLoadedListener) == "function" then
+			EEex_Menu_AddTranslationLoadedListener(function() langCache = nil end)
+		end
+		local langName = langNow()
+		local tables = GSCS_L10N_TABLES
+		note("[gscs] 语言=" .. tostring(langName) .. " 语言表="
+			.. tostring(type(tables) == "table"
+				and (tables[langName] and "命中" or "缺失") or "未加载"))
 
 		-- 挂 WORLD_ACTIONBAR 的 onClose：HUD 收起时同步收面板
 		if gsCombatStats_HookActionbarClose() then

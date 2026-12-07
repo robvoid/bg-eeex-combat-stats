@@ -1,0 +1,145 @@
+// gsCombatStats —— 简体中文 UI 文案
+// 编码：UTF-8（无 BOM）；每个 @id 一行，文本内不能出现 ~
+// key 对应关系见同目录 ../ui_keys.tsv；改完运行 scripts/build_gscs_i18n.py
+
+// menu.title
+@200 = ~战斗统计~
+// menu.hotkey
+@201 = ~F8 开关 · F9 控制台快照~
+// menu.close
+@202 = ~关闭~
+
+// view.acc
+@210 = ~累计~
+// view.cur
+@211 = ~本场~
+// view.last
+@212 = ~上一场~
+// view.type
+@213 = ~类型~
+// view.graph
+@214 = ~曲线~
+
+// col.member
+@220 = ~队员~
+// col.out
+@221 = ~输出~
+// col.taken
+@222 = ~承伤 物理/非物/召唤~
+// col.heal
+@223 = ~治疗 队/其他/被治~
+// col.prev
+@224 = ~◀ 上一人~
+// col.next
+@225 = ~下一人 ▶~
+// col.value
+@226 = ~数值~
+
+// title.cur
+@230 = ~%s · %d 秒 · %d 事件 · DPR 峰 %s 均 %s~
+// title.last
+@231 = ~%s · %d 秒 · DPR 峰 %s 均 %s~
+// title.acc
+@232 = ~%s · 全队最高 DPR %s~
+// title.type
+@233 = ~%s · %s (%d/%d) · 最高 DPR %s~
+// title.graph
+@234 = ~%s · 峰 %s 均 %s · 纵轴 %s · 每列 %d 秒~
+// title.no_battle
+@235 = ~%s · 无战斗~
+
+// footer.party
+@240 = ~队伍输出 %s · 召唤物 %s~
+// footer.type.all
+@241 = ~%s · 全部 %d 类 · ◀▶ 换人~
+// footer.type.rest
+@242 = ~%s · 其余 %d 类合计 %s · ◀▶ 换人~
+
+// misc.no_member
+@250 = ~无队员~
+
+// type.crushing
+@260 = ~粉碎~
+// type.acid
+@261 = ~酸~
+// type.cold
+@262 = ~冰~
+// type.electricity
+@263 = ~电~
+// type.fire
+@264 = ~火~
+// type.piercing
+@265 = ~穿刺~
+// type.poison
+@266 = ~毒~
+// type.magic
+@267 = ~魔法~
+// type.missile
+@268 = ~远程~
+// type.slashing
+@269 = ~挥砍~
+// type.magicfire
+@270 = ~魔火~
+// type.magiccold
+@271 = ~魔冰~
+// type.stunning
+@272 = ~瘀伤~
+// type.pure
+@273 = ~纯粹~
+// type.other
+@274 = ~其他~
+
+// help.title
+@300 = ~帮助~
+// help.h.views
+@301 = ~视图~
+// help.views.1
+@302 = ~累计：写入存档的历史总和，跨战斗、跨会话。~
+// help.views.2
+@303 = ~本场：当前这一场；结束后转入「上一场」。~
+// help.views.3
+@304 = ~上一场：最近结束的一场（只放内存）。~
+// help.views.4
+@305 = ~类型：单个队员的伤害类型分布，Top 6 + 其余合计。~
+// help.views.5
+@306 = ~曲线：每人一条线；横轴秒数，纵轴 DPR。累计没有时间轴。~
+// help.h.controls
+@307 = ~操作~
+// help.controls.1
+@308 = ~点列头：按该列排序（输出/承伤/治疗/名字）。~
+// help.controls.2
+@309 = ~点队员行：查看该队员的类型明细。~
+// help.controls.3
+@310 = ~类型视图列头 ◀ ▶：切换队员。~
+// help.controls.4
+@311 = ~F8 面板；F9 控制台快照；? 开关本页。~
+// help.h.defs
+@312 = ~数据定义~
+// help.defs.1
+@313 = ~输出：队员与其召唤物造成的实际 HP 损失；负值抵减。~
+// help.defs.2
+@314 = ~承伤：物理与非物理两桶；召唤物承伤单列，归主人。~
+// help.defs.3
+@315 = ~治疗：提供（队伍/其他）与受到；再生自愈不计。~
+// help.defs.4
+@316 = ~DPR：每 6 秒（一轮）的伤害。~
+// help.defs.5
+@317 = ~峰＝一场里最猛的一整轮；均＝总输出 ÷ 轮数。~
+// help.defs.6
+@318 = ~最高 DPR：每场结束并入纪录，跨场保留。~
+// help.defs.7
+@319 = ~类型：15 类；混合类型按最低位归档。~
+// help.defs.8
+@320 = ~pure：纯伤害，不吃类型抗性。~
+// help.h.notes
+@321 = ~口径~
+// help.notes.1
+@322 = ~只统计队员与队员的召唤物。~
+// help.notes.2
+@323 = ~离队者累计保留，回队继续。~
+// help.notes.3
+@324 = ~暂停不计时，走位/等待计入；单场按 1 小时上限。~
+// help.notes.4
+@325 = ~累计 ≠ 本场 + 上一场。~
+// help.notes.5
+@326 = ~4 位以上数字用 K/M/B。~

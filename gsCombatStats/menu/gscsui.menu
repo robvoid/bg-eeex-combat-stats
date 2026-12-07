@@ -31,7 +31,7 @@ menu
 	{
 		area 140 142 340 28
 		enabled true
-		text "战斗统计"
+		text lua "gsCombatStats_T('menu.title')"
 		text point 19
 		text align left center
 		text color 255 255 255 255
@@ -892,7 +892,7 @@ menu
 
 	label
 	{
-		area  150 412 96 20
+		area  150 408 190 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(0)"
 		text point 13
@@ -902,7 +902,7 @@ menu
 
 	label
 	{
-		area  250 412 96 20
+		area  350 408 190 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(1)"
 		text point 13
@@ -912,7 +912,7 @@ menu
 
 	label
 	{
-		area  350 412 96 20
+		area  550 408 190 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(2)"
 		text point 13
@@ -922,7 +922,7 @@ menu
 
 	label
 	{
-		area  450 412 96 20
+		area  150 430 190 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(3)"
 		text point 13
@@ -932,7 +932,7 @@ menu
 
 	label
 	{
-		area  550 412 96 20
+		area  350 430 190 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(4)"
 		text point 13
@@ -942,7 +942,7 @@ menu
 
 	label
 	{
-		area  650 412 96 20
+		area  550 430 190 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(5)"
 		text point 13
@@ -1423,11 +1423,11 @@ menu
 
 	text
 	{
-		area 140 434 70 24
+		area 140 434 92 24
 		enabled true
 		action "gsCombatStats_SetView('acc')"
 		actionAlt "gsCombatStats_SetView('acc')"
-		text "累计"
+		text lua "gsCombatStats_T('view.acc')"
 		text point 15
 		text align center center
 		text color 255 255 255 255
@@ -1435,11 +1435,11 @@ menu
 
 	text
 	{
-		area 214 434 70 24
+		area 236 434 92 24
 		enabled true
 		action "gsCombatStats_SetView('cur')"
 		actionAlt "gsCombatStats_SetView('cur')"
-		text "本场"
+		text lua "gsCombatStats_T('view.cur')"
 		text point 15
 		text align center center
 		text color 255 255 255 255
@@ -1447,11 +1447,11 @@ menu
 
 	text
 	{
-		area 288 434 80 24
+		area 332 434 92 24
 		enabled true
 		action "gsCombatStats_SetView('last')"
 		actionAlt "gsCombatStats_SetView('last')"
-		text "上一场"
+		text lua "gsCombatStats_T('view.last')"
 		text point 15
 		text align center center
 		text color 255 255 255 255
@@ -1459,11 +1459,11 @@ menu
 
 	text
 	{
-		area 374 434 70 24
+		area 428 434 92 24
 		enabled true
 		action "gsCombatStats_SetView('type')"
 		actionAlt "gsCombatStats_SetView('type')"
-		text "类型"
+		text lua "gsCombatStats_T('view.type')"
 		text point 15
 		text align center center
 		text color 255 255 255 255
@@ -1471,11 +1471,11 @@ menu
 
 	text
 	{
-		area 450 434 70 24
+		area 524 434 92 24
 		enabled true
 		action "gsCombatStats_SetView('graph')"
 		actionAlt "gsCombatStats_SetView('graph')"
-		text "曲线"
+		text lua "gsCombatStats_T('view.graph')"
 		text point 15
 		text align center center
 		text color 255 255 255 255
@@ -1485,7 +1485,7 @@ menu
 	{
 		area 620 434 170 24
 		enabled true
-		text "F8 开关 · F9 控制台快照"
+		text lua "gsCombatStats_T('menu.hotkey')"
 		text point 11
 		text align right center
 		text color 160 160 160 255
@@ -1509,9 +1509,294 @@ menu
 		enabled true
 		action "gsCombatStats_PanelClose()"
 		actionAlt "gsCombatStats_PanelClose()"
-		text "关闭"
+		text lua "gsCombatStats_T('menu.close')"
 		text point 15
 		text align center center
 		text color 255 255 255 255
+	}
+
+	--------------- 帮助（右下角 ? 按钮 + 四段纯文本）---------------
+
+	text
+	{
+		name "GSCS_Help"
+		area 800 434 40 24
+		enabled true
+		action "gsCombatStats_ToggleHelp()"
+		actionAlt "gsCombatStats_ToggleHelp()"
+		text lua "gsCombatStats_HelpButton()"
+		text point 15
+		text align center center
+		text color 220 200 160 255
+	}
+
+	text
+	{
+		area 150 174 360 18
+		enabled true
+		text lua "gsCombatStats_HelpHead('views')"
+		text point 13
+		text align left center
+		text color 240 220 160 255
+	}
+
+	text
+	{
+		area 150 194 360 16
+		enabled true
+		text lua "gsCombatStats_HelpText('views',1)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 150 210 360 16
+		enabled true
+		text lua "gsCombatStats_HelpText('views',2)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 150 226 360 16
+		enabled true
+		text lua "gsCombatStats_HelpText('views',3)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 150 242 360 16
+		enabled true
+		text lua "gsCombatStats_HelpText('views',4)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 150 258 360 16
+		enabled true
+		text lua "gsCombatStats_HelpText('views',5)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 150 282 360 18
+		enabled true
+		text lua "gsCombatStats_HelpHead('controls')"
+		text point 13
+		text align left center
+		text color 240 220 160 255
+	}
+
+	text
+	{
+		area 150 302 360 16
+		enabled true
+		text lua "gsCombatStats_HelpText('controls',1)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 150 318 360 16
+		enabled true
+		text lua "gsCombatStats_HelpText('controls',2)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 150 334 360 16
+		enabled true
+		text lua "gsCombatStats_HelpText('controls',3)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 150 350 360 16
+		enabled true
+		text lua "gsCombatStats_HelpText('controls',4)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 520 174 370 18
+		enabled true
+		text lua "gsCombatStats_HelpHead('defs')"
+		text point 13
+		text align left center
+		text color 240 220 160 255
+	}
+
+	text
+	{
+		area 520 194 370 16
+		enabled true
+		text lua "gsCombatStats_HelpText('defs',1)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 520 210 370 16
+		enabled true
+		text lua "gsCombatStats_HelpText('defs',2)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 520 226 370 16
+		enabled true
+		text lua "gsCombatStats_HelpText('defs',3)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 520 242 370 16
+		enabled true
+		text lua "gsCombatStats_HelpText('defs',4)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 520 258 370 16
+		enabled true
+		text lua "gsCombatStats_HelpText('defs',5)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 520 274 370 16
+		enabled true
+		text lua "gsCombatStats_HelpText('defs',6)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 520 290 370 16
+		enabled true
+		text lua "gsCombatStats_HelpText('defs',7)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 520 306 370 16
+		enabled true
+		text lua "gsCombatStats_HelpText('defs',8)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 520 330 370 18
+		enabled true
+		text lua "gsCombatStats_HelpHead('notes')"
+		text point 13
+		text align left center
+		text color 240 220 160 255
+	}
+
+	text
+	{
+		area 520 350 370 16
+		enabled true
+		text lua "gsCombatStats_HelpText('notes',1)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 520 366 370 16
+		enabled true
+		text lua "gsCombatStats_HelpText('notes',2)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 520 382 370 16
+		enabled true
+		text lua "gsCombatStats_HelpText('notes',3)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 520 398 370 16
+		enabled true
+		text lua "gsCombatStats_HelpText('notes',4)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 520 414 370 16
+		enabled true
+		text lua "gsCombatStats_HelpText('notes',5)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 150 462 300 16
+		enabled true
+		text lua "gsCombatStats_HelpVersion()"
+		text point 11
+		text align left center
+		text color 150 150 150 255
 	}
 }
