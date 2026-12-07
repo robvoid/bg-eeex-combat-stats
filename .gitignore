@@ -5,6 +5,9 @@
 /*.exe
 backup/
 
+__pycache__/
+*.pyc
+
 Thumbs.db
 ehthumbs.db
 Desktop.ini

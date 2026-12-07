@@ -36,20 +36,20 @@
 @226 = ~Value~
 
 // title.cur
-@230 = ~%s · %ds · %d hits · DPR peak %s avg %s~
+@230 = ~%s · %ds · DPR peak %s avg %s · hit %s~
 // title.last
-@231 = ~%s · %ds · DPR peak %s avg %s~
+@231 = ~%s · %ds · DPR peak %s avg %s · hit %s~
 // title.acc
-@232 = ~%s · team best DPR %s~
+@232 = ~%s · team best DPR %s · hit %s~
 // title.type
-@233 = ~%s · %s (%d/%d) · best DPR %s~
+@233 = ~%s · %s (%d/%d) · DPR %s · hit %s~
 // title.graph
-@234 = ~%s · peak %s avg %s · axis %s · %ds/col~
+@234 = ~%s · peak %s avg %s · %ds/col · hit %s~
 // title.no_battle
 @235 = ~%s · no combat~
 
 // footer.party
-@240 = ~Party %s · Summons %s~
+@240 = ~Party %s (incl. summons %s)~
 // footer.type.all
 @241 = ~%s · all %d types · ◀▶~
 // footer.type.rest
@@ -88,6 +88,8 @@
 @273 = ~Pure~
 // type.other
 @274 = ~Other~
+// type.summon
+@275 = ~Summons~
 
 // help.title
 @300 = ~Help~
@@ -102,7 +104,7 @@
 // help.views.4
 @305 = ~Types: member mix, top 6 + rest.~
 // help.views.5
-@306 = ~Graph: two panels of 3, one scale.~
+@306 = ~Graph: 6 lines in one chart, one scale.~
 // help.h.controls
 @307 = ~Controls~
 // help.controls.1
@@ -118,7 +120,7 @@
 // help.h.defs
 @312 = ~Definitions~
 // help.defs.1
-@313 = ~Out: real HP loss by members/summons.~
+@313 = ~Out: members + summons; negatives subtract.~
 // help.defs.2
 @314 = ~Taken: phys / non-phys / summon.~
 // help.defs.3

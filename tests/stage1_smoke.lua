@@ -162,8 +162,8 @@ end
 -- 载入被测脚本并触发 UI 载入回调
 ------------------------------------------------------------
 dofile(MOD_LUA)
-dofile("bg-eeex-combat-stats/gsCombatStats/lua/M_GSCS_I18N_zh_CN.lua")
-dofile("bg-eeex-combat-stats/gsCombatStats/lua/M_GSCS_I18N_en_US.lua")
+dofile("bg-eeex-combat-stats/gsCombatStats/lua/M_GSCSZ.lua")
+dofile("bg-eeex-combat-stats/gsCombatStats/lua/M_GSCSE.lua")
 gsCombatStats.HEAL_HOOK = true   -- 测试里自动装一次，覆盖安装路径
 gsCombatStats.HEAL_EXIT_HOOK = true
 gsCombatStats.HEAL_HOOK_EXPERIMENTAL = true
@@ -613,13 +613,19 @@ expect("快照含会话治疗数", has("heal="))
 -- 10b) 面板（初版）：行数据 / 视图切换 / 开关
 ------------------------------------------------------------
 local st = S()
-local sumAcc = 0
-for t = 1, 15 do sumAcc = sumAcc + (st.acc["u11"][t] or 0) end
+-- 面板的「输出」是「队员 + 记在他名下的召唤物」——存储上两者分开（gsdmg_sm_*），
+-- 显示时才相加；这里按合并口径算期望值，顺带锁住「召唤物归主人」这条。
+local sumAcc, sumSelf = 0, 0
+for t = 1, 15 do
+	sumSelf = sumSelf + (st.acc["u11"][t] or 0)
+	sumAcc = sumAcc + (st.acc["u11"][t] or 0) + (st.accSummonBy["u11"][t] or 0)
+end
 expect("面板：0 号位有行", gsCombatStats_PanelHas(0) == true)
 expect("面板：5 号位空", gsCombatStats_PanelHas(5) == false)
 expect("面板：名字", gsCombatStats_PanelName(0) == "贾希拉", tostring(gsCombatStats_PanelName(0)))
-expect("面板：输出=累计合计", gsCombatStats_PanelOut(0) == tostring(sumAcc),
+expect("面板：输出=本人+召唤物（累计）", gsCombatStats_PanelOut(0) == tostring(sumAcc),
 	tostring(gsCombatStats_PanelOut(0)) .. " vs " .. tostring(sumAcc))
+expect("面板：召唤物确实并进主人", sumAcc == sumSelf + 12, tostring(sumAcc - sumSelf))
 expect("面板：承伤", gsCombatStats_PanelTaken(1) == "12 / 9 / 0", tostring(gsCombatStats_PanelTaken(1)))
 expect("面板：召唤物承伤", gsCombatStats_PanelTaken(0) == "0 / 0 / 12", tostring(gsCombatStats_PanelTaken(0)))
 expect("面板：治疗", gsCombatStats_PanelHeal(0) == "35 / 10 / 0", tostring(gsCombatStats_PanelHeal(0)))
@@ -629,8 +635,10 @@ expect("面板：累计标题", gsCombatStats_PanelTitle():find("累计") ~= nil
 gsCombatStats_SetView("cur")
 expect("面板：本场标题", gsCombatStats_PanelTitle():find("本场") ~= nil, tostring(gsCombatStats_PanelTitle()))
 local sumCur = 0
-for t = 1, 15 do sumCur = sumCur + (st.cur["u11"][t] or 0) end
-expect("面板：本场输出", gsCombatStats_PanelOut(0) == tostring(sumCur),
+for t = 1, 15 do
+	sumCur = sumCur + (st.cur["u11"][t] or 0) + ((st.curSummonBy["u11"] or {})[t] or 0)
+end
+expect("面板：本场输出（含召唤物）", gsCombatStats_PanelOut(0) == tostring(sumCur),
 	tostring(gsCombatStats_PanelOut(0)) .. " vs " .. tostring(sumCur))
 gsCombatStats_SetView("acc")
 
@@ -664,6 +672,24 @@ expect("类型：第一行是火", gsCombatStats_PanelName(0) == gsCombatStats_T
 expect("类型：承伤/治疗列留空", gsCombatStats_PanelTaken(0) == "" and gsCombatStats_PanelHeal(0) == "")
 expect("类型：标题带聚焦者", gsCombatStats_PanelTitle():find("贾希拉") ~= nil,
 	tostring(gsCombatStats_PanelTitle()))
+
+-- 召唤物整体算一类「召唤」，与穿刺/挥砍同级：类型视图里单独一行，
+-- 不把它打出的具体类型（这里是 magic）摊进本人的同名行。
+-- 召唤物的 12 点在历史累计里，所以这里用「累计 → 类型」来看。
+local function typeOut(name)
+	for i = 0, 5 do
+		if gsCombatStats_PanelName(i) == name then return gsCombatStats_PanelOut(i) end
+	end
+	return nil
+end
+gsCombatStats_SetView("acc")
+gsCombatStats_SetView("type")
+expect("类型：召唤物单列「召唤」", typeOut(gsCombatStats_T("type.summon")) == "12",
+	tostring(typeOut(gsCombatStats_T("type.summon"))))
+-- magic 是正常类型（bit 64）。这里本人一战没打过魔法，那 12 点是召唤物打的，
+-- 所以「魔法」行不该出现、12 只该在「召唤」行；本人若真打了魔法，这一行照常出现。
+expect("类型：召唤物的 magic 没摊进本人「魔法」行", typeOut(gsCombatStats_T("type.magic")) == nil,
+	tostring(typeOut(gsCombatStats_T("type.magic"))))
 -- 列头换人：▶ 到下一个人，◀ 再换回来
 local t0 = gsCombatStats_PanelTitle()
 gsCombatStats_HeaderClick("heal")
@@ -787,50 +813,55 @@ gsCombatStats_Focus(0)
 expect("分人曲线：点行不会切走", gsCombatStats_PanelColMember() == "",
 	tostring(gsCombatStats_PanelColMember()))
 local marks, rowsOk = 0, true
-for r = 0, 10 do
+local perRow = {}
+for r = 0, 15 do
 	local ln = gsCombatStats_Spark(0, r)
-	-- 空格 1 字节、全角块字符 3 字节，一列可能被「竖直连接」补满
+	-- 空格 1 字节、全角块字符 3 字节；每列从基线填到数值，一列会有很多格
 	if type(ln) ~= "string" or #ln < 60 or #ln > 180 then rowsOk = false end
-	marks = marks + blockCount(ln or "")
+	perRow[r] = blockCount(ln or "")
+	marks = marks + perRow[r]
 end
-expect("分人曲线：11 行都是 60 列", rowsOk)
--- 这一场只有 6 个桶（6 列），每列在该人的高度上落一个字
-expect("分人曲线：6 列各一个块字符", marks == 6, tostring(marks))
--- 上下两幅：上半幅只占第 0..4 行，第 5 行留空当分隔
-local topOnly = true
-for r = 5, 10 do
-	local ln = gsCombatStats_Spark(0, r) or ""
-	if ln:gsub(" ", "") ~= "" then topOnly = false end
+expect("分人曲线：16 行都是 60 列", rowsOk)
+-- 列值 = 这一列末尾往前 6 秒的伤害和（每秒 30 → 30/60/90/120/150/180），
+-- 轴 200、127 档：最高的第 6 列 h=114 到第 1 行，最短的第 1 列只到第 13 行。
+-- 柱子从基线填满 → 每行块数自上往下单调不减，最后一行 6 格、第 0 行空。
+local monotone = true
+for r = 1, 15 do
+	if perRow[r] < perRow[r - 1] then monotone = false end
 end
-expect("分人曲线：上半幅只占 0..4 行", topOnly)
-expect("分人曲线：标题带纵轴", gsCombatStats_PanelTitle():find("纵轴 200") ~= nil,
+expect("分人曲线：从基线填满（第 0 行空、末行 6 格、逐行不减）",
+	perRow[0] == 0 and perRow[15] == 6 and monotone,
+	("row0=%d row15=%d marks=%d"):format(perRow[0], perRow[15], marks))
+local function blank(s) return (s or ""):gsub(" ", "") == "" end
+-- 纵轴上限不再写进标题（左边 4 个刻度就是 axisMax…0），改成「每列 N 秒 + 最高单次」
+expect("分人曲线：标题带每列秒数与单次", gsCombatStats_PanelTitle():find("每列 1 秒") ~= nil
+	and gsCombatStats_PanelTitle():find("单次 ") ~= nil,
 	gsCombatStats_PanelTitle())
--- 坐标轴：上幅顶/底、下幅顶/底各一格；只有上幅有人时下幅两个留空
+-- 坐标轴：单幅 4 格（axisMax / 2/3 / 1/3 / 0）
 expect("分人曲线：纵轴顶格 = axisMax", gsCombatStats_SparkY(0) == "200",
 	tostring(gsCombatStats_SparkY(0)))
-expect("分人曲线：上幅底格 = 0", gsCombatStats_SparkY(1) == "0")
-expect("分人曲线：没人的下幅不出刻度",
-	gsCombatStats_SparkY(2) == "" and gsCombatStats_SparkY(3) == "",
-	tostring(gsCombatStats_SparkY(2)) .. "|" .. tostring(gsCombatStats_SparkY(3)))
--- 图例点选：1 人 = 整幅；2 人 = 上下对照；再点取消
+expect("分人曲线：2/3 刻度", gsCombatStats_SparkY(1) == "133",
+	tostring(gsCombatStats_SparkY(1)))
+expect("分人曲线：1/3 刻度", gsCombatStats_SparkY(2) == "67",
+	tostring(gsCombatStats_SparkY(2)))
+expect("分人曲线：底格 = 0", gsCombatStats_SparkY(3) == "0",
+	tostring(gsCombatStats_SparkY(3)))
+-- 图例点选：只是「只看这几条」，图还是同一幅（0.18.3 起不再分上下两幅）
 gsCombatStats_SparkSolo(0)
 expect("曲线点选：图例变 ▶", gsCombatStats_SparkLegend(0):find("▶ ") == 1,
 	tostring(gsCombatStats_SparkLegend(0)))
-expect("曲线点选：整幅只有顶/底刻度",
+expect("曲线点选：仍是单幅四格刻度",
 	gsCombatStats_SparkY(0) == "200" and gsCombatStats_SparkY(3) == "0"
-		and gsCombatStats_SparkY(1) == "" and gsCombatStats_SparkY(2) == "")
-local function blank(s) return (s or ""):gsub(" ", "") == "" end
-expect("曲线点选：没选中的人不出字", blank(gsCombatStats_Spark(1, 10)),
-	tostring(#gsCombatStats_Spark(1, 10)))
+		and gsCombatStats_SparkY(1) == "133")
+expect("曲线点选：没选中的人不出字", blank(gsCombatStats_Spark(1, 1)),
+	tostring(#gsCombatStats_Spark(1, 1)))
 gsCombatStats_SparkSolo(1)
-expect("曲线点选：两人上下对照",
-	gsCombatStats_SparkY(2) == "200" and gsCombatStats_SparkY(3) == "0")
-expect("曲线点选：第二人在下半幅",
-	blank(gsCombatStats_Spark(1, 0)) and not blank(gsCombatStats_Spark(1, 10)))
+expect("曲线点选：两人也画在同一幅",
+	gsCombatStats_SparkY(0) == "200" and not blank(gsCombatStats_Spark(0, 1)))
 gsCombatStats_SparkSolo(0)
 gsCombatStats_SparkSolo(1)
 expect("曲线点选：再点恢复全部",
-	gsCombatStats_SparkLegend(0):find("■ ") == 1 and gsCombatStats_SparkY(1) == "0",
+	gsCombatStats_SparkLegend(0):find("■ ") == 1 and gsCombatStats_SparkY(0) == "200",
 	tostring(gsCombatStats_SparkLegend(0)))
 expect("分人曲线：横轴从 0s 起", gsCombatStats_SparkX(0) == "0s")
 expect("分人曲线：图例有名字", gsCombatStats_SparkLegend(0):find("■") ~= nil,
@@ -842,6 +873,48 @@ gsCombatStats_SetSort("out")
 local legAfter = gsCombatStats_SparkLegend(0)
 expect("分人曲线：排序后颜色仍跟人", legBefore == legAfter and legBefore ~= "",
 	legBefore .. " | " .. legAfter)
+
+-- 10g2) 叠放次序：一列按柱高从高到低叠，最矮的压在最上面
+--       （柱子从基线填满，最高的那根会占住整列，谁后画谁看得到）
+S().sec["u13"] = { [0] = 3, [1] = 3, [2] = 3, [3] = 3, [4] = 3, [5] = 3 }
+G_ticks = G_ticks + 1000          -- 过掉曲线 0.5 s 的刷新节流
+battle.lastTick = G_ticks
+local function colorOfName(name)
+	for c = 0, 5 do
+		if gsCombatStats_SparkLegend(c):find(name, 1, true) then return c end
+	end
+end
+-- 取某一行第 c 格（块字符 3 字节、空格 1 字节，不能按字节下标切）
+local function cellAt(line, c)
+	local i, n = 1, 0
+	while i <= #line do
+		local b = line:byte(i)
+		local len = (b and b >= 0xE0) and 3 or 1
+		if n == c then return line:sub(i, i + len - 1) end
+		n = n + 1
+		i = i + len
+	end
+	return nil
+end
+local cTall, cShort = colorOfName("贾希拉"), colorOfName("明斯克")
+expect("叠放：两人各有一色", cTall ~= nil and cShort ~= nil,
+	tostring(cTall) .. "/" .. tostring(cShort))
+-- 第 5 列：u11 的 6 秒窗口和 180（h=114，露到第 1 行），u13 只有 18（h=11，到第 14 行）
+expect("叠放：矮的压住基线，高的那根第 15 行让位",
+	cellAt(gsCombatStats_Spark(cTall, 15), 5) == " "
+		and cellAt(gsCombatStats_Spark(cShort, 15), 5) == "█",
+	tostring(cellAt(gsCombatStats_Spark(cTall, 15), 5)) .. "|" ..
+		tostring(cellAt(gsCombatStats_Spark(cShort, 15), 5)))
+expect("叠放：矮的柱顶就是它自己的档位", cellAt(gsCombatStats_Spark(cShort, 14), 5) == "▄",
+	tostring(cellAt(gsCombatStats_Spark(cShort, 14), 5)))
+expect("叠放：高的仍露出上半段", cellAt(gsCombatStats_Spark(cTall, 1), 5) == "▃",
+	tostring(cellAt(gsCombatStats_Spark(cTall, 1), 5)))
+-- 本场没输出的人不该在基线上铺一排点、把自己那色盖满整行
+local cIdle = colorOfName("老队友")
+expect("叠放：无输出的人整行空白", cIdle ~= nil and blank(gsCombatStats_Spark(cIdle or 0, 15)),
+	tostring(cIdle) .. " " .. tostring(gsCombatStats_Spark(cIdle or 0, 15)))
+S().sec["u13"] = nil
+
 gsCombatStats_SetView("acc")
 expect("分人曲线：切走后不再出字", gsCombatStats_Spark(0, 0) == "")
 S().meta.loaded = false
@@ -941,7 +1014,9 @@ gsCombatStats_Focus(0)
 local expMember = math.max(S().peakTag["u11"] or 0, 180)
 local tType = gsCombatStats_PanelTitle()
 expect("最高 DPR：类型显示单人值",
-	("... " .. tType):find("最高 DPR " .. gsCombatStats_Num(expMember), 1, true) ~= nil, tType)
+	("... " .. tType):find("DPR " .. gsCombatStats_Num(expMember), 1, true) ~= nil, tType)
+expect("最高 DPR：类型带最高单次",
+	("... " .. tType):find("单次 ", 1, true) ~= nil, tType)
 expect("最高 DPR：类型不带时长/事件",
 	tType:find("秒", 1, true) == nil and tType:find("事件", 1, true) == nil, tType)
 
@@ -971,6 +1046,94 @@ G_portraits = {}
 G_members = 0
 
 ------------------------------------------------------------
+-- 10m) 最高单次：同 tick 合一次、双持(60ms)不并、多段法术按 srcRes 串、AoE 单/群双记
+--      归组规则来自 2026-12-08 的 400 条实测日志（详见 M_GSCS.lua 的 MX.hit 段注释）
+------------------------------------------------------------
+S().meta.loaded = true
+gsCombatStats_SetView("acc")
+local mxEnemyA = makeSprite(-1, 1000000, "enemyA")
+local mxEnemyB = makeSprite(-1, 1000000, "enemyB")
+local mxHero = makeSprite(0, 10000, "CHARBASE", 0x11)     -- tag u11
+local function mxHit(effect, src, dst, amount)
+	local hp = dst.m_baseStats.m_hitPoints
+	hit(effect, src, dst, hp - amount, amount)
+end
+-- 下一击开新场（startBattle 会清空 MX.cur 与未结算的那一次）
+local function mxNewBattle()
+	battle.active = false
+	G_ticks = G_ticks + 60000
+end
+local function mxCur() return S().maxCur["u11"] end
+
+-- ① 同一次挥砍 = 同 tick 的多条 effect（钝击 20 + 火 7 + 魔法 5）
+mxNewBattle()
+G_ticks = G_ticks + 100
+mxHit(makeEffect({ flags = 0, amt = 20 }), mxHero, mxEnemyA, 20)
+mxHit(makeEffect({ flags = 8 * 65536, amt = 7 }), mxHero, mxEnemyA, 7)
+mxHit(makeEffect({ flags = 64 * 65536, amt = 5 }), mxHero, mxEnemyA, 5)
+G_ticks = G_ticks + 60
+mxHit(makeEffect({ flags = 16 * 65536, amt = 1 }), mxHero, mxEnemyA, 1)
+local mx1 = mxCur()
+expect("最高单次：同 tick 多类型合成一次（20+7+5）", mx1 and mx1.s == 32, mx1 and tostring(mx1.s))
+expect("最高单次：主类型取占比最大的（钝击）", mx1 and mx1.st == IDX.crushing,
+	mx1 and tostring(mx1.st))
+
+-- ② 双持：两次独立攻击只隔 60ms，不能并成一下（124 vs 28）
+mxNewBattle()
+G_ticks = G_ticks + 100
+mxHit(makeEffect({ flags = 16 * 65536, amt = 124 }), mxHero, mxEnemyB, 124)
+G_ticks = G_ticks + 60
+mxHit(makeEffect({ flags = 16 * 65536, amt = 28 }), mxHero, mxEnemyB, 28)
+G_ticks = G_ticks + 60
+mxHit(makeEffect({ flags = 16 * 65536, amt = 4 }), mxHero, mxEnemyB, 4)
+local mx2 = mxCur()
+expect("最高单次：60ms 的两下不并成一下", mx2 and mx2.s == 124, mx2 and tostring(mx2.s))
+
+-- ③ 多段法术：srcType=1 + 同一个 srcRes，60ms 一段也要串成一次施法（3×20=60）
+mxNewBattle()
+G_ticks = G_ticks + 100
+for _ = 1, 3 do
+	mxHit(makeEffect({ flags = 64 * 65536, amt = 20, srcType = 1, res = "SPWI112" }),
+		mxHero, mxEnemyA, 20)
+	G_ticks = G_ticks + 60
+end
+mxHit(makeEffect({ flags = 16 * 65536, amt = 4 }), mxHero, mxEnemyA, 4)
+local mx3 = mxCur()
+expect("最高单次：多段法术按 srcRes 串成一次（60 而不是 20）", mx3 and mx3.s == 60,
+	mx3 and tostring(mx3.s))
+
+-- ④ AoE：同一 tick 打两个目标，单体取最大目标、群体取两者之和
+mxNewBattle()
+G_ticks = G_ticks + 100
+mxHit(makeEffect({ flags = 8 * 65536, amt = 70 }), mxHero, mxEnemyA, 70)
+mxHit(makeEffect({ flags = 8 * 65536, amt = 40 }), mxHero, mxEnemyB, 40)
+G_ticks = G_ticks + 1000
+mxHit(makeEffect({ flags = 16 * 65536, amt = 4 }), mxHero, mxEnemyA, 4)
+local mx4 = mxCur()
+expect("最高单次：AoE 单体取最大目标", mx4 and mx4.s == 70, mx4 and tostring(mx4.s))
+expect("最高单次：AoE 群体取各目标之和", mx4 and mx4.g == 110, mx4 and tostring(mx4.g))
+
+-- ⑤ 武器触发（srcType=2）60ms 后不该被当成多段法术串起来
+mxNewBattle()
+G_ticks = G_ticks + 100
+mxHit(makeEffect({ flags = 16 * 65536, amt = 10 }), mxHero, mxEnemyA, 10)
+mxHit(makeEffect({ flags = 8 * 65536, amt = 1, srcType = 2, res = "BLUN14" }), mxHero, mxEnemyA, 1)
+G_ticks = G_ticks + 60
+mxHit(makeEffect({ flags = 16 * 65536, amt = 10 }), mxHero, mxEnemyA, 10)
+mxHit(makeEffect({ flags = 8 * 65536, amt = 1, srcType = 2, res = "BLUN14" }), mxHero, mxEnemyA, 1)
+G_ticks = G_ticks + 1000
+mxHit(makeEffect({ flags = 16 * 65536, amt = 4 }), mxHero, mxEnemyA, 4)
+local mx5 = mxCur()
+expect("最高单次：武器触发(srcType=2)不跨 tick 合并", mx5 and mx5.s == 11 and mx5.g == 11,
+	mx5 and (tostring(mx5.s) .. "/" .. tostring(mx5.g)))
+
+-- ⑥ 标题：本场看得到数值与主类型
+gsCombatStats_SetView("cur")
+local tMx = gsCombatStats_PanelTitle()
+expect("最高单次：本场标题带「单次 N(类型)」", tMx:find("单次 11(穿刺)", 1, true) ~= nil, tMx)
+gsCombatStats_SetView("acc")
+
+------------------------------------------------------------
 -- 11) 多语言：zh / en / 未知语言回退 / 缺表哨兵
 ------------------------------------------------------------
 G_lang = "zh_CN"
@@ -978,16 +1141,16 @@ for _, fn in ipairs(G_translationListeners) do fn() end
 expect("i18n：中文视图名", gsCombatStats_T("view.cur") == "本场", gsCombatStats_T("view.cur"))
 expect("i18n：中文类型名", gsCombatStats_T("type.fire") == "火", gsCombatStats_T("type.fire"))
 expect("i18n：中文标题格式",
-	gsCombatStats_TF("title.acc", "累计", "1.2K") == "累计 · 全队最高 DPR 1.2K",
-	gsCombatStats_TF("title.acc", "累计", "1.2K"))
+	gsCombatStats_TF("title.acc", "累计", "1.2K", "87(火)") == "累计 · 全队最高 DPR 1.2K · 单次 87(火)",
+	gsCombatStats_TF("title.acc", "累计", "1.2K", "87(火)"))
 
 G_lang = "en_US"
 for _, fn in ipairs(G_translationListeners) do fn() end
 expect("i18n：英文视图名", gsCombatStats_T("view.cur") == "Current", gsCombatStats_T("view.cur"))
 expect("i18n：英文类型名", gsCombatStats_T("type.fire") == "Fire", gsCombatStats_T("type.fire"))
 expect("i18n：英文标题格式",
-	gsCombatStats_TF("title.acc", "Total", "1.2K") == "Total · team best DPR 1.2K",
-	gsCombatStats_TF("title.acc", "Total", "1.2K"))
+	gsCombatStats_TF("title.acc", "Total", "1.2K", "87(Fire)") == "Total · team best DPR 1.2K · hit 87(Fire)",
+	gsCombatStats_TF("title.acc", "Total", "1.2K", "87(Fire)"))
 
 G_lang = "fr_FR"
 for _, fn in ipairs(G_translationListeners) do fn() end

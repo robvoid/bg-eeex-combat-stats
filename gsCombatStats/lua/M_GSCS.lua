@@ -17,11 +17,12 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.18.0"
+gscs.VERSION = "0.19.0"
 
 ------------------------------------------------------------
 -- 多语言取词
---   语言表由 override/M_GSCS_I18N_<lang>.lua 注册进 GSCS_L10N_TABLES；
+--   语言表由 override/M_GSCSZ.lua、M_GSCSE.lua 注册进 GSCS_L10N_TABLES；
+--   文件名必须 ≤8 字符（resref），引擎的 M_ 自动加载走 Infinity_DoFile。
 --   EEex 会加载 override 里所有 M_*.lua，所以不需要 io / DoFile。
 --   本文件顶层不调引擎函数：语言在第一次取词时才读，菜单求值时引擎已就绪。
 ------------------------------------------------------------
@@ -62,7 +63,7 @@ function gsCombatStats_TF(key, ...)
 end
 
 -- 开关
-gscs.DEBUG_DAMAGE = false   -- 每条伤害打一行（阶段 0 的诊断用，平时关）
+gscs.DEBUG_DAMAGE = false   -- 每条伤害打一行（含 tick/sid/did）；调「最高单次」的分组窗口时临时打开
 gscs.DEBUG_TAKEN = false    -- 每条「队员承伤」打一行（承伤归类核对用）
 gscs.DEBUG_BATTLE = true    -- 战斗开始/结束各打一行
 gscs.DEBUG_SPARK = false    -- 曲线诊断：true 时每 2 秒记一行「纵轴/最大值/峰值列/每列秒数/末列秒数」
@@ -170,6 +171,9 @@ gscs.TYPE_COUNT = TYPE_COUNT
 gscs.BIT_TO_IDX = BIT_TO_IDX
 gscs.IDX_PURE = IDX_PURE
 gscs.IDX_OTHER = IDX_OTHER
+-- 只给面板用的伪类型：召唤物的伤害在类型视图里整体算一类「召唤」（和穿刺/挥砍同级），
+-- 不再摊到召唤物打出的具体类型上。不落盘、不占 TYPE_COUNT，存储仍是 gsdmg_sm_* 那套。
+gscs.IDX_SUMMON = IDX_OTHER + 1
 
 -- 多类型组合按最低位归档（文档 2.1）；0xFFFF 单独算 pure
 local function typeIndex(typeBits)
@@ -235,6 +239,8 @@ gscs.damageKind = damageKind
 --     gsdmg_tks<tag>          召唤物承伤（总数，记在主人名下）
 --     gsdmg_pk<tag>           个人历史最高 DPR（一场里的最高一轮）
 --     gsdmg_pk                全队历史最高 DPR（同一秒先按人求和再取 6 秒窗口）
+--     gsdmg_ms/mt/mg/gt<tag>  个人最高单次：单体值 / 单体主类型 / 群体合计 / 群体主类型
+--     gsdmg_ms/mt/mg/gt       全队最高单次（同一套四个值）
 --     gsdmg_sum_<type>        召唤物合计
 --     gsdmg_ver               schema 版本（4）
 --   累计落盘；本场 / 上一场只在内存，按 tag 索引。
@@ -291,6 +297,18 @@ local peakTeam = 0
 local peakTag = {}
 local peakDirty = false
 
+-- 最高单次（一次攻击 / 一次施法）：每个 tag 4 个值——单体最高 + 主类型、群体合计最高 + 主类型
+-- 累计口径落盘（gsdmg_ms/mt/mg/gt<tag>），本场 / 上一场只在内存
+-- 分组状态与两个最大值都塞进这一个表：主 chunk 的 local 上限是 200（已经踩过两次）
+local MX = {
+	acc = {},     -- 累计（落盘，gsdmg_ms/mt/mg/gt<tag>）
+	cur = {},     -- 本场（只在内存）
+	last = {},    -- 上一场（只在内存）
+	team = { s = 0, st = 0, g = 0, gt = 0 },   -- 全队累计最高（落盘，单调取大）
+	dirty = false,
+	hit = { open = {}, GAP = 300 },   -- 正在累积的那一次：hit.open[sid]（见下面 MX.hit 段）
+}
+
 local meta = { loaded = false, seen = false, lastTick = 0, lastFlush = 0 }
 local dirtyTags = {}
 local sumDirty = false
@@ -308,6 +326,9 @@ local function resetMemory()
 	accSummon, curSummon, lastSummon = newRow(), newRow(), newRow()
 	lastSec, lastMaxSec, lastDuration = {}, 0, 0
 	peakTeam, peakTag, peakDirty = 0, {}, false
+	MX.acc, MX.cur, MX.last = {}, {}, {}
+	MX.team, MX.dirty = { s = 0, st = 0, g = 0, gt = 0 }, false
+	MX.hit.open = {}
 	dirtyTags = {}
 	sumDirty = false
 	meta.loaded = false
@@ -344,6 +365,9 @@ local function loadAcc()
 	accSummon = newRow()
 	-- 换档 / 重进游戏时清掉上一份存档的最高 DPR，等 ensureTag 按 tag 重新读
 	peakTeam, peakTag, peakDirty = 0, {}, false
+	-- 最高单次同理：每个 tag 在 ensureTag 里读自己的 4 个键
+	MX.acc = {}
+	MX.team, MX.dirty = { s = 0, st = 0, g = 0, gt = 0 }, false
 
 	local ver = safeGetInt("gsdmg_ver")
 	if ver == nil then
@@ -363,6 +387,10 @@ local function loadAcc()
 	end
 
 	peakTeam = safeGetInt("gsdmg_pk") or 0
+	MX.team.s = safeGetInt("gsdmg_ms") or 0
+	MX.team.st = safeGetInt("gsdmg_mt") or 0
+	MX.team.g = safeGetInt("gsdmg_mg") or 0
+	MX.team.gt = safeGetInt("gsdmg_gt") or 0
 	for t = 1, TYPE_COUNT do
 		accSummon[t] = safeGetInt(keySum(t)) or 0
 	end
@@ -394,6 +422,15 @@ local function ensureTag(tag)
 		accHealRecv[tag] = safeGetInt(keyHealRecv(tag)) or 0
 		accTakenSummon[tag] = safeGetInt(keyTakenSummon(tag)) or 0
 		peakTag[tag] = safeGetInt(keyPeak(tag)) or 0
+		MX.acc[tag] = {
+			s = safeGetInt(MX.hit.key("ms", tag)) or 0,
+			st = safeGetInt(MX.hit.key("mt", tag)) or 0,
+			g = safeGetInt(MX.hit.key("mg", tag)) or 0,
+			gt = safeGetInt(MX.hit.key("gt", tag)) or 0,
+		}
+	end
+	if not MX.acc[tag] then
+		MX.acc[tag] = { s = 0, st = 0, g = 0, gt = 0 }
 	end
 	return a
 end
@@ -414,6 +451,13 @@ local function flushTag(tag)
 	safeSetInt(keyHealRecv(tag), accHealRecv[tag] or 0)
 	safeSetInt(keyTakenSummon(tag), accTakenSummon[tag] or 0)
 	safeSetInt(keyPeak(tag), peakTag[tag] or 0)
+	local mx = MX.acc[tag]
+	if mx then
+		safeSetInt(MX.hit.key("ms", tag), mx.s or 0)
+		safeSetInt(MX.hit.key("mt", tag), mx.st or 0)
+		safeSetInt(MX.hit.key("mg", tag), mx.g or 0)
+		safeSetInt(MX.hit.key("gt", tag), mx.gt or 0)
+	end
 	dirtyTags[tag] = nil
 end
 
@@ -431,6 +475,13 @@ local function flushAcc()
 	if peakDirty then
 		safeSetInt("gsdmg_pk", peakTeam)
 		peakDirty = false
+	end
+	if MX.dirty then
+		safeSetInt("gsdmg_ms", MX.team.s)
+		safeSetInt("gsdmg_mt", MX.team.st)
+		safeSetInt("gsdmg_mg", MX.team.g)
+		safeSetInt("gsdmg_gt", MX.team.gt)
+		MX.dirty = false
 	end
 	safeSetInt("gsdmg_ver", SCHEMA)
 	meta.lastFlush = meta.lastTick
@@ -686,6 +737,7 @@ local function syncSession(now)
 		lastHeal, lastHealRecv = {}, {}
 		lastTakenSummon = {}
 		lastSummon = newRow()
+		MX.last = {}
 		battle.active = false
 	end
 	meta.seen = true
@@ -700,6 +752,8 @@ local function startBattle(now, area)
 	curHeal, curHealRecv = {}, {}
 	curTakenSummon = {}
 	curSummon = newRow()
+	MX.cur = {}
+	MX.hit.open = {}   -- 上一场没结算干净的一次不能并进新的一场的
 	battle.active = true
 	battle.startTick = now
 	battle.lastTick = now
@@ -716,6 +770,18 @@ end
 
 local function endBattle(promote)
 	if battle.active then absorbPeaks(battle.sec, battle.maxSec) end
+	-- 最高单次：先把还开着的那一次结算掉；本场的记录也要并进累计
+	-- （换图丢弃时同样并：伤害本来就记进累计了）
+	if battle.active then
+		MX.hit.flushAll()
+		for tag, r in pairs(MX.cur) do
+			local a = MX.acc[tag]
+			if not a then a = { s = 0, st = 0, g = 0, gt = 0 }; MX.acc[tag] = a end
+			if r.s > a.s then a.s, a.st = r.s, r.st end
+			if r.g > a.g then a.g, a.gt = r.g, r.gt end
+			dirtyTags[tag] = true
+		end
+	end
 	if gscs.DEBUG_BATTLE and battle.active then
 		-- 时长用「引擎时钟跨度」（m_gameTime）：引擎暂停时它停走，所以暂停天然不算；
 		-- 走位 / 等 AI / 追 BOSS 这些照样计时。墙钟只作对照，用来确认差异全部来自暂停。
@@ -737,11 +803,13 @@ local function endBattle(promote)
 		lastSec = battle.sec or {}
 		lastMaxSec = battle.maxSec or 0
 		lastDuration = math.max(1, (battle.lastTick - battle.startTick) / TICKS_PER_SEC)
+		MX.last = MX.cur
 	end
 	cur, curSummonBy, curTaken = {}, {}, {}
 	curHeal, curHealRecv = {}, {}
 	curTakenSummon = {}
 	curSummon = newRow()
+	MX.cur = {}
 	battle.active = false
 	battle.events = 0
 	battle.sec = {}
@@ -1072,6 +1140,97 @@ local function kindsIn(map, tag)
 end
 
 ------------------------------------------------------------
+-- 最高单次：把「一次攻击 / 一次施法」的多条 effect 合成一个数
+--
+-- 2026-12-08 用一场 400 条伤害的日志校准（每条记录带 tick / sid / did）：
+--   * 同一次挥砍的多条 effect 全落在**同一个 tick**（钝击 29 + 酸/火/冷各 1），
+--     206 个同 tick 组正好装下 400 条，没有一条被拆到相邻 tick；
+--   * 同一来源的两次独立攻击最短只隔 **60ms**（双持 124 + 28），
+--     所以不能用 250ms 之类的时间窗口去凑——会把两下并成一下（峰值 247 → 275 假高）；
+--   * 唯一跨 tick 的是多段法术：魔法飞弹一次施法 8 条、每条 3 点，间隔 60–180ms。
+-- 规则：**同 tick = 一次**；`srcType == 1` 且同一个 `srcRes` 且间隔 ≤ GAP 的再串成一次。
+-- 键是实际来源生物的 m_id（不是 tag）：主人和他的召唤物不能并到一起。
+-- 数值取出口 `m_effectAmount`（含溢出）；总量口径用的是 HP 差，两者会不同。
+------------------------------------------------------------
+function MX.hit.key(suffix, tag) return "gsdmg_" .. suffix .. tag end
+
+-- 这一次里占比最大的类型（按绝对值），用于标题上的「主类型」
+function MX.hit.dom(byType)
+	local bt, bv = 0, -1
+	for t, v in pairs(byType) do
+		local a = v < 0 and -v or v
+		if a > bv then bv, bt = a, t end
+	end
+	return bt
+end
+
+function MX.hit.close(c)
+	if not c then return end
+	MX.hit.open[c.sid] = nil
+	if c.total == 0 then return end
+	-- 单体：这一次里单个目标的最大值（AoE 时每个目标各算一次）
+	local bestV, bestT = 0, 0
+	for _, r in pairs(c.byDid) do
+		if r.total > bestV then bestV, bestT = r.total, MX.hit.dom(r.byType) end
+	end
+	local gv, gt = c.total, MX.hit.dom(c.byType)
+	local tag = c.tag
+	local r = MX.cur[tag]
+	if not r then r = { s = 0, st = 0, g = 0, gt = 0 }; MX.cur[tag] = r end
+	if bestV > r.s then r.s, r.st = bestV, bestT end
+	if gv > r.g then r.g, r.gt = gv, gt end
+	-- 全队累计是单调最大值，实时更新（读档时从 GAM 重读）
+	if bestV > MX.team.s then MX.team.s, MX.team.st, MX.dirty = bestV, bestT, true end
+	if gv > MX.team.g then MX.team.g, MX.team.gt, MX.dirty = gv, gt, true end
+end
+
+function MX.hit.feed(tag, sid, did, now, amt, t, srcType, res)
+	local c = MX.hit.open[sid]
+	if c then
+		local sameTick = (now == c.last)
+		local chain = (srcType == 1 and res ~= "" and c.srcType == 1 and c.res == res
+			and now - c.last <= MX.hit.GAP)
+		if not (sameTick or chain) then
+			MX.hit.close(c)
+			c = nil
+		end
+	end
+	if not c then
+		c = { sid = sid, tag = tag, last = now, total = 0, byType = {}, byDid = {},
+			srcType = srcType, res = res }
+		MX.hit.open[sid] = c
+	end
+	c.tag = tag            -- 召唤物打出来的也记在主人名下的 tag 上
+	c.last = now
+	c.srcType = srcType
+	c.res = res
+	c.total = c.total + amt
+	c.byType[t] = (c.byType[t] or 0) + amt
+	local r = c.byDid[did]
+	if not r then r = { total = 0, byType = {} }; c.byDid[did] = r end
+	r.total = r.total + amt
+	r.byType[t] = (r.byType[t] or 0) + amt
+end
+
+-- 切场 / 换图时把还开着的那一次结算掉，免得跨场合并
+function MX.hit.flushAll()
+	local list = {}
+	for _, c in pairs(MX.hit.open) do list[#list + 1] = c end
+	for i = 1, #list do MX.hit.close(list[i]) end
+	MX.hit.open = {}
+end
+
+-- 读取时结算「已经静了超过 GAP 的那一次」：面板上的最高单次不必等下一次攻击才更新。
+-- 不能用「同 tick」判断——AoE 的几条 effect 本来就分散在同一 tick 的多次回调里。
+function MX.hit.settle(now)
+	local list = {}
+	for _, c in pairs(MX.hit.open) do
+		if now - c.last > MX.hit.GAP then list[#list + 1] = c end
+	end
+	for i = 1, #list do MX.hit.close(list[i]) end
+end
+
+------------------------------------------------------------
 -- 出口：HP 差 = 实际伤害（可为负），按符号累加到 tag 上
 ------------------------------------------------------------
 local function onDamageDone(effect, sourceSprite, targetSprite)
@@ -1088,9 +1247,15 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 	counters.events = counters.events + 1
 
 	if gscs.DEBUG_DAMAGE then
-		print(string.format(
-			"[gscs] #%d mode=%d dtype=%d(%s) srcType=%d srcRes=[%s] fromEff=%d amtIn=%d dice=%dx%d rawIn=%d amtOut=%d hp=%d->%d taken=%d src=%d dst=%d depth=%d%s",
-			counters.events, rec.mode, rec.typeBits, nameOf(rec.typeBits), rec.srcType, rec.res,
+		-- tick / sid / did 是「把一次攻击的多条 effect 归成一组」要用的三个键：
+		-- 同一来源（sid）同一目标（did）在极短时间内的多条 effect 属于同一次攻击，
+		-- 光看 amtOut 分不出来（一次挥砍本身就带挥砍+火焰+魔法三条）。
+		local nw = nowTicks()
+		note(string.format(
+			"[gscs] #%d tick=%d sid=%d did=%d mode=%d dtype=%d(%s) srcType=%d srcRes=[%s] fromEff=%d amtIn=%d dice=%dx%d rawIn=%d amtOut=%d hp=%d->%d taken=%d src=%d dst=%d depth=%d%s",
+			counters.events, nw,
+			sourceSprite and sourceSprite.m_id or -1, targetSprite and targetSprite.m_id or -1,
+			rec.mode, rec.typeBits, nameOf(rec.typeBits), rec.srcType, rec.res,
 			rec.fromEff, rec.amtIn, rec.nd, rec.ds, rec.amtIn + rec.nd * rec.ds,
 			effect.m_effectAmount or 0, rec.hp, hpNow, taken, rec.srcSlot, rec.dstSlot, rec.depth,
 			rec.nerf and (" nerf=" .. rec.nerf .. "(" .. tostring(rec.nerfAmt) .. ")") or ""))
@@ -1151,6 +1316,7 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 		battle.events = battle.events + 1
 
 		if taken ~= 0 then
+			local idx = typeIndex(rec.typeBits)
 			-- 曲线秒桶：按引擎时钟（m_gameTime）分桶，暂停不占时间，走位照占
 			local contribTag = srcTag or ownerTag
 			if contribTag then
@@ -1164,9 +1330,16 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 					bucket[sec] = (bucket[sec] or 0) + taken
 					if sec > battle.maxSec then battle.maxSec = sec end
 				end
+				-- 最高单次：用出口值（含溢出），不是 HP 差
+				local outAmt = effect.m_effectAmount or 0
+				if outAmt ~= 0 then
+					MX.hit.feed(contribTag,
+						sourceSprite and sourceSprite.m_id or 0,
+						targetSprite and targetSprite.m_id or 0,
+						now, outAmt, idx, rec.srcType, rec.res)
+				end
 			end
 
-			local idx = typeIndex(rec.typeBits)
 			if srcTag then
 				local row = ensureTag(srcTag)
 				row[idx] = row[idx] + taken
@@ -1681,6 +1854,7 @@ function gsCombatStats_GetStats()
 		meta = meta, battle = battle, types = TYPE_NAMES, kinds = KIND_KEYS,
 		sec = battle.sec, lastSec = lastSec, lastDuration = lastDuration,
 		peakTeam = peakTeam, peakTag = peakTag,
+		maxAcc = MX.acc, maxCur = MX.cur, maxLast = MX.last, maxTeam = MX.team,
 		party = gsCombatStats_GetParty(),
 	}
 end
@@ -1698,6 +1872,7 @@ local TYPENAME_KEYS = {
 	"type.crushing", "type.acid", "type.cold", "type.electricity", "type.fire",
 	"type.piercing", "type.poison", "type.magic", "type.missile", "type.slashing",
 	"type.magicfire", "type.magiccold", "type.stunning", "type.pure", "type.other",
+	"type.summon",   -- IDX_SUMMON：召唤物整体算一类
 }
 local function viewLabel(v)
 	if v == "help" then return gsCombatStats_T("help.title") end
@@ -1712,14 +1887,21 @@ gscs.typeBase = "cur"    -- type 视图看哪份数据（acc / cur / last）
 gscs.focus = nil         -- type 视图聚焦的 tag
 gscs.sortKey = "out"     -- out / taken / heal / name
 gscs.panelOpen = false
-local panelRefreshedAt = 0
-local orderAt = 0
-local typeAt = 0
+local PTIME = { panel = 0, order = 0, type = 0 }
 local typeList = {}
 local typeRest, typeRestCount = 0, 0
 
 local function dataView()
-	if gscs.view == "type" or gscs.view == "graph" then
+	-- 类型视图只看类型桶、不需要「按秒的桶」，所以累计就真的看累计
+	-- （曲线不同：累计没有时间轴，才需要回落到 cur/last，见下面那段）
+	if gscs.view == "type" then
+		local base = gscs.typeBase
+		if base == "acc" then return "acc" end
+		-- 本场还没开打时退回上一场，免得点开类型看到一张空表
+		if base == "cur" and not battle.active and (lastDuration or 0) > 0 then return "last" end
+		return base
+	end
+	if gscs.view == "graph" then
 		local base = gscs.typeBase
 		local hasCur = battle.active == true
 		local hasLast = (lastDuration or 0) > 0
@@ -1765,15 +1947,52 @@ local function secSet()
 	return nil, 0, 0
 end
 
+-- 召唤物输出在存储上单独记（gsdmg_sm_<tag>_*，键是主人），显示时才并进主人本人：
+-- 面板口径是「队员与其召唤物造成的伤害」。累计视图读档时 accSummonBy 也会回填，
+-- 所以旧存档里的召唤物伤害同样能归到主人头上。
+-- 主 chunk 的 local 上限是 200，这几个辅助函数收进一个表，别再一个一个开 local。
+local OUT = {}
+
+local function summonByView()
+	local v = dataView()
+	if v == "cur" then return curSummonBy end
+	if v == "last" then return lastSummonBy end
+	return accSummonBy
+end
+
+function OUT.rowSum(row)
+	local t = 0
+	if row then
+		for i = 1, TYPE_COUNT do t = t + (row[i] or 0) end
+	end
+	return t
+end
+
+-- 某人某类型的输出：本人按类型记的桶；IDX_SUMMON 这个伪类型把记在他名下的召唤物
+-- 全部类型合在一起（召唤物整体算一类，不再按它打出的火/酸/…摊开）
+function OUT.of(tag, t)
+	if t == gscs.IDX_SUMMON then
+		local by = summonByView()
+		return OUT.rowSum(by and by[tag])
+	end
+	local rows = select(1, viewSet())
+	local r = rows[tag]
+	return r and (r[t] or 0) or 0
+end
+
+function OUT.total(tag)
+	local rows = select(1, viewSet())
+	local by = summonByView()
+	return OUT.rowSum(rows[tag]) + OUT.rowSum(by and by[tag])
+end
+
+-- 队伍输出合计（含召唤物）：页脚「队伍输出」和没有秒桶时的均伤都用它
 -- 只统计「当前在队」的人：离队者的行还在内存里，但不该出现在面板
-local function partyRowTotal(rows)
+function OUT.party()
 	local total = 0
 	for i = 0, SLOT_COUNT - 1 do
 		local info = slotInfo[i]
-		local row = info and rows[info.tag]
-		if row then
-			for t = 1, TYPE_COUNT do total = total + row[t] end
-		end
+		if info then total = total + OUT.total(info.tag) end
 	end
 	return total
 end
@@ -1784,15 +2003,6 @@ local order = { 0, 1, 2, 3, 4, 5 }
 
 local function panelInfo(i)
 	return slotInfo[order[i + 1]]
-end
-
-local function rowTotal(tag)
-	local rows = select(1, viewSet())
-	local row = rows[tag]
-	if not row then return 0 end
-	local t = 0
-	for x = 1, TYPE_COUNT do t = t + row[x] end
-	return t
 end
 
 local function sortValue(info)
@@ -1808,7 +2018,7 @@ local function sortValue(info)
 		local h = heal[info.tag]
 		return h and (h[1] + h[2]) or 0
 	end
-	return rowTotal(info.tag)
+	return OUT.total(info.tag)
 end
 
 local function rebuildOrder()
@@ -1824,7 +2034,7 @@ local function rebuildOrder()
 		return va < vb
 	end)
 	for i = 1, SLOT_COUNT do order[i] = list[i] end
-	orderAt = nowTicks()
+	PTIME.order = nowTicks()
 end
 
 -- 轮伤（DPR）：一轮 = 6 秒 = ROUND_SEC 个 1 秒桶。
@@ -1876,13 +2086,49 @@ local function allTimePeakTag(tag)
 	return p
 end
 
+-- 最高单次：scope 与视图口径一致
+--   累计 → MX.team（实时含本场，单调取大）；本场 / 上一场 → 各自的表
+--   类型视图（best）→ 三档取大，与 allTimePeakTag 同口径
+function MX.hit.pick(scope, tag)
+	MX.hit.settle(nowTicks())
+	local s, st, g, gt = 0, 0, 0, 0
+	local function take(r)
+		if not r then return end
+		if (r.s or 0) > s then s, st = r.s, r.st or 0 end
+		if (r.g or 0) > g then g, gt = r.g, r.gt or 0 end
+	end
+	if tag then
+		if scope == "cur" then take(MX.cur[tag])
+		elseif scope == "last" then take(MX.last[tag])
+		elseif scope == "best" then
+			take(MX.acc[tag]); take(MX.cur[tag]); take(MX.last[tag])
+		else take(MX.acc[tag]) end
+		return s, st, g, gt
+	end
+	if scope == "acc" then return MX.team.s, MX.team.st, MX.team.g, MX.team.gt end
+	local maps
+	if scope == "last" then maps = { MX.last }
+	elseif scope == "best" then maps = { MX.acc, MX.cur, MX.last }
+	else maps = { MX.cur } end
+	for i = 1, #maps do
+		for _, r in pairs(maps[i]) do take(r) end
+	end
+	return s, st, g, gt
+end
+
+-- 「247(穿刺)」；还没有记录时给「—」，标题里不会出现「单次 0(?)」
+function MX.hit.text(v, t)
+	if not v or v <= 0 then return "—" end
+	return gsCombatStats_Num(v) .. "(" .. typeName(t) .. ")"
+end
+
 -- 队伍平均每轮输出：优先用桶总量（含召唤物），没有曲线时退回成员行合计
 local function teamAvgDpr()
 	local _, _, dur = secSet()
 	local r = roundsOf(dur)
 	if r <= 0 then return 0 end
 	local total = teamSecTotal()
-	if total <= 0 then total = partyRowTotal(select(1, viewSet())) end
+	if total <= 0 then total = OUT.party() end
 	return total / r
 end
 
@@ -1900,45 +2146,49 @@ local function focusInfo()
 end
 
 -- type 视图：Top 6 类型（按数值降序），其余合计放 footer
+-- 范围到 IDX_SUMMON：召唤物整体是一类「召唤」，与穿刺/挥砍等同级
 local function rebuildTypes()
 	typeList = {}
 	typeRest, typeRestCount = 0, 0
 	local info = focusInfo()
 	if not info then return end
-	local rows = select(1, viewSet())
-	local row = rows[info.tag]
-	if not row then return end
-	for t = 1, TYPE_COUNT do
-		if row[t] ~= 0 then typeList[#typeList + 1] = t end
+	local vals = {}
+	for t = 1, gscs.IDX_SUMMON do
+		vals[t] = OUT.of(info.tag, t)
+		if vals[t] ~= 0 then typeList[#typeList + 1] = t end
 	end
-	table.sort(typeList, function(a, b) return row[a] > row[b] end)
+	table.sort(typeList, function(a, b) return vals[a] > vals[b] end)
 	for i = 7, #typeList do
-		typeRest = typeRest + row[typeList[i]]
+		typeRest = typeRest + vals[typeList[i]]
 		typeRestCount = typeRestCount + 1
 	end
-	typeAt = nowTicks()
+	PTIME.type = nowTicks()
 end
 
 ------------------------------------------------------------
 -- 分人曲线：6 个人画在同一坐标系里（分层块字符）
 -- .menu 里每人 ROWS 个单行 label，全部叠在同一块矩形上；
 -- 每层只在自己的格子落一个块字符，其余输出空格（空格不产生像素），
--- 6 层就是 6 条不同颜色的线。颜色是元素属性，所以同一人的 11 行同色。
--- 纵向 = ROWS × SUB 档（12 行 × 8 档 = 96 档）
+-- 6 层就是 6 条不同颜色的线。颜色是元素属性，所以同一人的 ROWS 行同色。
+-- 但元素顺序（= z 序）是 .menu 里写死的，跟谁高谁矮无关，所以「矮的压在上面」
+-- 不是靠元素顺序做，而是在 build 里按列算：一列里高度低的那个占这一格。
+-- 纵向 = ROWS × SUB 档（16 行 × 8 档 = 127 档）
 -- 常量全塞进一个表：主 chunk 的 local 上限是 200，别再一个一个开
 ------------------------------------------------------------
 local SPARK = {
-	-- 11 行 × 每行 8 档 = 87 档；分幅时上半幅 5 行、下半幅 5 行，第 6 行留空当分隔
-	ROWS = 11, SUB = 8, COLS = 60,
+	-- 16 行 × 每行 8 档 = 127 档，6 条线共用这一个坐标系。
+	-- 行距 9px：10pt 的块字符实际只有 8–9px 高，行距压到 9 才不会出现横向细缝
+	-- （14px 行距时每行之间空 5–6px，看着像被切成横条）。
+	ROWS = 16, SUB = 8, COLS = 60,
 	BLOCKS = { "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" },
 	cache = {}, axis = 1, axisKey = nil, at = 0,
 	colorOfTag = {},   -- tag -> 颜色号 0..5（跟着人走，不跟槽位）
 	colorTag = {},     -- 颜色号 -> tag（每个 refreshTeam 重建）
-	sel = {}, selOrder = {},   -- 图例点选：空 = 全部；1 人整幅；2 人上下对照
-	full = false, usedTop = false, usedBot = false,
+	sel = {}, selOrder = {},   -- 图例点选：空 = 全部；选了就只画这几条
+	-- 纵轴 4 个刻度的位置（占轴上限的比例），.menu 里 4 个 label 的 y 与之一一对应
+	TICKS = { 1, 2 / 3, 1 / 3, 0 },
 }
-SPARK.LEVELS = SPARK.ROWS * SPARK.SUB - 1     -- 87
-local sparkDbgAt = 0
+SPARK.LEVELS = SPARK.ROWS * SPARK.SUB - 1     -- 127
 
 -- 纵轴上限取 1 / 1.5 / 2 / 3 / 5 / 7 / 10 × 10^n，避免每帧换轴导致整图跳动
 function SPARK.niceCeil(v)
@@ -1985,7 +2235,7 @@ function SPARK.assignColors()
 end
 
 -- 选中状态 → 分层表：0 上半幅 / 1 下半幅 / 2 整幅；没被选中的不放进表（整条不出字）。
--- 空选 = 6 人按颜色号 0-2 上、3-5 下；选 1 人 = 整幅（87 档）；选 2 人 = 先选的在上、后选的在下。
+-- 空选 = 全部可见的人；选中的也只画在整幅（127 档）里，不再拆上下两幅。
 function SPARK.layout()
 	-- 颜色号空了（人离队）就把旧选择一起清掉，免得新人拿到这个颜色时被误选
 	for i = #SPARK.selOrder, 1, -1 do
@@ -1995,37 +2245,18 @@ function SPARK.layout()
 			table.remove(SPARK.selOrder, i)
 		end
 	end
+	-- 单幅：6 条线全画在同一个坐标系里。图例点选只是「只看这几条」，
+	-- 不再把 2 个人拆成上下两幅（2026-12-07 用户否掉了分幅）。
 	local out, n = {}, 0
-	for i = 1, #SPARK.selOrder do
-		if SPARK.colorTag[SPARK.selOrder[i]] then n = n + 1 end
-	end
-	if n == 0 then
+	if #SPARK.selOrder == 0 then
 		for c = 0, 5 do
-			if SPARK.colorTag[c] then out[c] = (c < 3) and 0 or 1 end
-		end
-		return out, n
-	end
-	if n == 1 then
-		for i = 1, #SPARK.selOrder do
-			local c = SPARK.selOrder[i]
-			if SPARK.colorTag[c] then out[c] = 2 end
-		end
-		return out, n
-	end
-	if n == 2 then
-		local first = true
-		for i = 1, #SPARK.selOrder do
-			local c = SPARK.selOrder[i]
-			if SPARK.colorTag[c] then
-				out[c] = first and 0 or 1
-				first = false
-			end
+			if SPARK.colorTag[c] then out[c] = 2; n = n + 1 end
 		end
 		return out, n
 	end
 	for i = 1, #SPARK.selOrder do
 		local c = SPARK.selOrder[i]
-		if SPARK.colorTag[c] then out[c] = (c < 3) and 0 or 1 end
+		if SPARK.colorTag[c] then out[c] = 2; n = n + 1 end
 	end
 	return out, n
 end
@@ -2063,7 +2294,10 @@ local function infoOfTag(tag)
 	return nil
 end
 
--- 每列 = span 秒；列值按轮伤归一（与 60 柱曲线同一口径）
+-- 每列 = span 秒；列值 = 「这一列末尾往前 ROUND_SEC 秒（一轮）的伤害和」。
+-- 与标题里的「峰 / 均」同一个口径（峰 = 6 个连续秒桶之和的最大值），所以曲线的最高点
+-- 就是峰、纵轴与峰可比。0.18.4 之前是 sum*6/n（把 1 秒的伤害外推成一整轮），
+-- 一次爆发就被放大 6 倍，最高点能到峰的 6 倍（用户：最高的点位看着不对）。
 function SPARK.build()
 	local ROWS, SUB, COLS, LEVELS = SPARK.ROWS, SPARK.SUB, SPARK.COLS, SPARK.LEVELS
 	local map, maxSec = secSet()
@@ -2088,13 +2322,11 @@ function SPARK.build()
 		for c = 0, COLS - 1 do
 			local v = 0
 			if buckets and valid[c] then
-				local sum, n = 0, 0
-				for k = c * span, c * span + span - 1 do
-					if k > maxSec then break end
-					n = n + 1
-					sum = sum + (buckets[k] or 0)
-				end
-				if n > 0 then v = sum * ROUND_SEC / n end
+				local hi = c * span + span - 1
+				if hi > maxSec then hi = maxSec end
+				local lo = hi - ROUND_SEC + 1
+				if lo < 0 then lo = 0 end
+				for k = lo, hi do v = v + (buckets[k] or 0) end
 			end
 			row[c] = v
 			if panel[s] and v > rawMax then rawMax = v; rawCol = c end
@@ -2115,66 +2347,55 @@ function SPARK.build()
 	SPARK.dbgSec = maxSec or 0
 	SPARK.dbgSpan = span
 
-	-- 半幅 = 5 行 × 8 档 = 40 档（0..39）；上半幅从第 48 档起（第 0..4 行），
-	-- 第 5 行（40..47 档）留空，两幅之间才有条缝。
-	local halfRows = math.floor(ROWS / 2)                 -- 5
-	local HALF = halfRows * SUB - 1                       -- 39
-	local BASE_TOP = (ROWS - 1 - (halfRows - 1)) * SUB    -- 48
-	local usedTop, usedBot = false, false
-	for s = 0, SLOT_COUNT - 1 do
-		if panel[s] == 0 then usedTop = true
-		elseif panel[s] == 1 then usedBot = true end
-	end
-	SPARK.full = (nSel == 1)
-	SPARK.usedTop = usedTop or SPARK.full
-	SPARK.usedBot = usedBot or SPARK.full
-
-	local cache = {}
-	for s = 0, SLOT_COUNT - 1 do
-		local lines = {}
-		for r = 0, ROWS - 1 do lines[r] = {} end
-		local p = panel[s]
-		if p and SPARK.colorTag[s] then
-			local loLvl, hiLvl
-			if p == 2 then loLvl, hiLvl = 0, LEVELS
-			elseif p == 0 then loLvl, hiLvl = BASE_TOP, BASE_TOP + HALF
-			else loLvl, hiLvl = 0, HALF end
-			local prev = -1
-			for c = 0, COLS - 1 do
-				if not valid[c] then
-					prev = -1
-				else
-					local v = vals[s][c]
-					local h = loLvl
-					if v > 0 and axis > 0 then
-						h = loLvl + math.floor(v / axis * (hiLvl - loLvl) + 0.5)
-						if h < loLvl then h = loLvl end
-						if h > hiLvl then h = hiLvl end
+	-- 柱子是从基线填满的，一列里最高的那根会占住整列；谁后画谁看得到。
+	-- 所以每一列都按「柱高从高到低」叠：最高的先画（最底层），最矮的最后画（压在最上面）。
+	-- 这样一列里每个人都能露出自己那一截（矮的在下半部、高的只剩上半段），
+	-- 而不是整列被最高的那个颜色吃掉（2026-12-07 用户：最高的把别人都盖住了）。
+	-- 一个格子只属于一个人，所以先记账 owner[r][c]，最后再按系列拆回字符串。
+	local owner, glyph = {}, {}
+	for r = 0, ROWS - 1 do owner[r] = {}; glyph[r] = {} end
+	for c = 0, COLS - 1 do
+		if valid[c] then
+			-- 这一列所有可见柱子的高度，插入排序（最多 6 个）：高的在前，同高按色号
+			local ordS, ordH, n = {}, {}, 0
+			for s = 0, SLOT_COUNT - 1 do
+				local v = vals[s][c]
+				if panel[s] and SPARK.colorTag[s] and v > 0 and axis > 0 then
+					local h = math.floor(v / axis * LEVELS + 0.5)
+					if h < 0 then h = 0 end
+					if h > LEVELS then h = LEVELS end
+					n = n + 1
+					local pos = n
+					while pos > 1 and ordH[pos - 1] < h do
+						ordS[pos] = ordS[pos - 1]
+						ordH[pos] = ordH[pos - 1]
+						pos = pos - 1
 					end
-					-- 把「上一列的高度 → 这一列的高度」之间整段补满，
-					-- 否则相邻两列落差大时看起来就是一堆孤立的点（碎）
-					local lo, hi = h, prev
-					if prev < 0 then lo, hi = h, h end
-					if lo > hi then lo, hi = hi, lo end
-					for lvl = lo, hi do
-						local r = ROWS - 1 - math.floor(lvl / SUB)
-						if r < 0 then r = 0 end
-						if r > ROWS - 1 then r = ROWS - 1 end
-						if lvl == h then
-							lines[r][c] = SPARK.BLOCKS[(h % SUB) + 1]
-						else
-							lines[r][c] = "█"
-						end
-					end
-					prev = h
+					ordS[pos] = s
+					ordH[pos] = h
+				end
+			end
+			-- 从高到低往上盖：先画的在下，后画的（矮的）盖住基线那几格
+			for i = 1, n do
+				local s, h = ordS[i], ordH[i]
+				for lvl = 0, h do
+					local r = ROWS - 1 - math.floor(lvl / SUB)
+					owner[r][c] = s
+					glyph[r][c] = (lvl == h) and SPARK.BLOCKS[(h % SUB) + 1] or "█"
 				end
 			end
 		end
+	end
+
+	local cache = {}
+	for s = 0, SLOT_COUNT - 1 do
 		local out = {}
 		for r = 0, ROWS - 1 do
 			-- 注意：table.concat 只认 1..n，列下标从 0 开始会丢掉第一列
 			local buf = {}
-			for c = 0, COLS - 1 do buf[c + 1] = lines[r][c] or " " end
+			for c = 0, COLS - 1 do
+				buf[c + 1] = (owner[r][c] == s) and glyph[r][c] or " "
+			end
 			out[r] = table.concat(buf)
 		end
 		cache[s] = out
@@ -2190,8 +2411,8 @@ function SPARK.refresh()
 	SPARK.build()
 end
 
--- .menu 里 66 个 label（6 人 × 11 行）都调这一个：gsCombatStats_Spark(series, row)
--- 另有 3 个纵轴刻度、3 个横轴刻度、6 个图例，走下面的 SparkY/SparkX/SparkLegend。
+-- .menu 里 96 个 label（6 人 × 16 行）都调这一个：gsCombatStats_Spark(series, row)
+-- 另有 4 个纵轴刻度、3 个横轴刻度、6 个图例，走下面的 SparkY/SparkX/SparkLegend。
 function gsCombatStats_Spark(s, row)
 	if gscs.view ~= "graph" or not meta.loaded then return "" end
 	SPARK.refresh()
@@ -2199,8 +2420,8 @@ function gsCombatStats_Spark(s, row)
 	local out = (lines and lines[row]) or ""
 	if gscs.DEBUG_SPARK and s == 0 and row == 0 then
 		local now = nowTicks()
-		if now - sparkDbgAt >= 2000 then
-			sparkDbgAt = now
+		if now - SPARK.dbgAt >= 2000 then
+			SPARK.dbgAt = now
 			local marks = 0
 			for _, ch in ipairs(SPARK.BLOCKS) do
 				local _, k = out:gsub(ch, "")
@@ -2215,22 +2436,14 @@ function gsCombatStats_Spark(s, row)
 	return out
 end
 
--- 纵轴刻度：0 上半幅顶 / 1 上半幅底 / 2 下半幅顶 / 3 下半幅底（两幅共用同一个轴）
--- 只看一人时整幅，只有 0（顶）和 3（底）有字
+-- 纵轴刻度：单幅 4 格，位置与 .menu 里 4 个 label 的 y 一一对应（顶 / 2/3 / 1/3 / 0）
 function gsCombatStats_SparkY(k)
 	if gscs.view ~= "graph" or not meta.loaded then return "" end
 	SPARK.refresh()
-	local axis = gsCombatStats_Num(math.floor(SPARK.axis + 0.5))
-	if SPARK.full then
-		if k == 0 then return axis end
-		if k == 3 then return "0" end
-		return ""
-	end
-	if k == 0 then return SPARK.usedTop and axis or "" end
-	if k == 1 then return SPARK.usedTop and "0" or "" end
-	if k == 2 then return SPARK.usedBot and axis or "" end
-	if k == 3 then return SPARK.usedBot and "0" or "" end
-	return ""
+	local f = SPARK.TICKS[k + 1]
+	if not f then return "" end
+	if f <= 0 then return "0" end
+	return gsCombatStats_Num(math.floor(SPARK.axis * f + 0.5))
 end
 
 -- 横轴刻度：0 = 左 / 1 = 中 / 2 = 右，单位秒
@@ -2297,8 +2510,6 @@ function gsCombatStats_PanelName(i)
 	return displayNameOf(info.sprite)
 end
 
--- 面板数字：四位以内直接显示，再大就换「万 / 亿」。
--- 后期累计动辄七八位，列宽是固定的，不压缩就会顶出格子。
 -- 面板数字：四位以内直接显示，再大换 K / M / B（纯 ASCII，出多语言不用翻译单位）。
 -- 后期累计动辄七八位，列宽是固定的，不压缩就会顶出格子。
 function gsCombatStats_Num(v)
@@ -2331,14 +2542,11 @@ function gsCombatStats_PanelOut(i)
 		local t = typeList[i + 1]
 		local info = focusInfo()
 		if not t or not info then return "" end
-		local rows = select(1, viewSet())
-		local row = rows[info.tag]
-		if not row then return "" end
-		return gsCombatStats_Num(row[t])
+		return gsCombatStats_Num(OUT.of(info.tag, t))
 	end
 	local info = panelInfo(i)
 	if not info then return "" end
-	return gsCombatStats_Num(rowTotal(info.tag))
+	return gsCombatStats_Num(OUT.total(info.tag))
 end
 
 -- 承伤 / 治疗各拆成三格（物理·非物·召唤 / 队·其他·被治），
@@ -2384,8 +2592,8 @@ function gsCombatStats_PanelTitle()
 	if not meta.loaded then return label end
 	-- 每帧都会求值：队伍扫描 / 排序 / 类型明细都限到 1 秒一次
 	local now = nowTicks()
-	if now - panelRefreshedAt >= TICKS_PER_SEC then
-		panelRefreshedAt = now
+	if now - PTIME.panel >= TICKS_PER_SEC then
+		PTIME.panel = now
 		refreshTeam()
 		rebuildOrder()
 		if view == "type" then rebuildTypes() end
@@ -2405,8 +2613,9 @@ function gsCombatStats_PanelTitle()
 				if it.tag == info.tag then pos = n end
 			end
 		end
+		local sv, st = MX.hit.pick("best", info.tag)
 		return gsCombatStats_TF("title.type", label, displayNameOf(info.sprite),
-			pos, n, gsCombatStats_Num(allTimePeakTag(info.tag)))
+			pos, n, gsCombatStats_Num(allTimePeakTag(info.tag)), MX.hit.text(sv, st))
 	end
 
 	if view == "graph" then
@@ -2415,11 +2624,13 @@ function gsCombatStats_PanelTitle()
 		if not dur or dur <= 0 then
 			return gsCombatStats_TF("title.no_battle", label)
 		end
+		-- 纵轴上限不再写进标题：左边 4 个刻度就是 axisMax / 2⁄3 / 1⁄3 / 0
+		local sv, st = MX.hit.pick((dataView() == "last") and "last" or "cur")
 		return gsCombatStats_TF("title.graph", label,
 			gsCombatStats_Num(teamPeakDpr()),
 			gsCombatStats_Num(teamAvgDpr()),
-			gsCombatStats_Num(SPARK.axis),
-			math.max(1, math.ceil(((maxSec or 0) + 1) / SPARK.COLS)))
+			math.max(1, math.ceil(((maxSec or 0) + 1) / SPARK.COLS)),
+			MX.hit.text(sv, st))
 	end
 
 	if view == "cur" then
@@ -2427,20 +2638,23 @@ function gsCombatStats_PanelTitle()
 			return gsCombatStats_TF("title.no_battle", label)
 		end
 		local secs = math.floor(math.max(0, battle.lastTick - battle.startTick) / TICKS_PER_SEC)
-		return gsCombatStats_TF("title.cur", label, secs, battle.events,
+		local sv, st = MX.hit.pick("cur")
+		return gsCombatStats_TF("title.cur", label, secs,
 			gsCombatStats_Num(teamPeakDpr()),
-			gsCombatStats_Num(teamAvgDpr()))
+			gsCombatStats_Num(teamAvgDpr()), MX.hit.text(sv, st))
 	end
 	if view == "last" then
 		local _, _, dur = secSet()
 		local secs = math.max(1, math.floor(dur + 0.5))
+		local sv, st = MX.hit.pick("last")
 		return gsCombatStats_TF("title.last", label, secs,
 			gsCombatStats_Num(teamPeakDpr()),
-			gsCombatStats_Num(teamAvgDpr()))
+			gsCombatStats_Num(teamAvgDpr()), MX.hit.text(sv, st))
 	end
-	-- 累计：只报全队历史最高一轮，不带时长 / 事件数
+	-- 累计：只报全队历史最高一轮与最高单次，不带时长 / 事件数
+	local sv, st = MX.hit.pick("acc")
 	return gsCombatStats_TF("title.acc", label,
-		gsCombatStats_Num(allTimePeakTeam()))
+		gsCombatStats_Num(allTimePeakTeam()), MX.hit.text(sv, st))
 end
 
 function gsCombatStats_PanelFooter()
@@ -2457,13 +2671,13 @@ function gsCombatStats_PanelFooter()
 		return gsCombatStats_TF("footer.type.rest", displayNameOf(info.sprite),
 			typeRestCount, gsCombatStats_Num(typeRest))
 	end
-	local rows, _, _, _, _, sum = viewSet()
+	local _, _, _, _, _, sum = viewSet()
 	local summon = 0
 	if sum then
 		for t = 1, TYPE_COUNT do summon = summon + (sum[t] or 0) end
 	end
 	return gsCombatStats_TF("footer.party",
-		gsCombatStats_Num(partyRowTotal(rows)), gsCombatStats_Num(summon))
+		gsCombatStats_Num(OUT.party()), gsCombatStats_Num(summon))
 end
 
 ------------------------------------------------------------
@@ -2565,7 +2779,9 @@ function gsCombatStats_SetView(v)
 end
 
 -- 点列头循环：输出 → 承伤 → 治疗 → 名字 → 输出
+-- 帮助页里列头是空串，但仍占着 area（在帮助文本之上），点上去要当没点
 function gsCombatStats_SetSort(key)
+	if gscs.view == "help" then return "" end
 	if SORT_SET[key] then
 		gscs.sortKey = key
 		rebuildOrder()
@@ -2662,7 +2878,7 @@ function gsCombatStats_PanelOpen()
 	end
 	if type(Infinity_PushMenu) ~= "function" then return "" end
 	if panelOnStack() then return "" end
-	panelRefreshedAt = 0   -- 下一次求值立刻刷新队伍
+	PTIME.panel = 0   -- 下一次求值立刻刷新队伍
 	SPARK.at = 0           -- 曲线也立刻重画一次
 	pcall(Infinity_PushMenu, PANEL_NAME)
 	gscs.panelOpen = true
@@ -2686,7 +2902,7 @@ function gsCombatStats_PanelForceClose(reason)
 		if not ok then print("[gscs] 强制收起面板失败：" .. tostring(err)) end
 	end
 	gscs.panelOpen = false
-	panelRefreshedAt = 0
+	PTIME.panel = 0
 	if wasOpen then
 		note("[gscs] 会话结束：收起面板（" .. tostring(reason) .. "）")
 	end
@@ -2759,6 +2975,21 @@ local function fmtKindRow(row)
 	return KIND_KEYS[1] .. "=" .. row[1] .. " " .. KIND_KEYS[2] .. "=" .. row[2]
 end
 
+-- 最高单次（F9 快照）：单体与群体各一个，带主类型下标（类型名在面板标题里才翻）
+function MX.hit.fmtRows(infos, maxMap)
+	MX.hit.settle(nowTicks())
+	local out = {}
+	for _, info in ipairs(infos) do
+		local r = maxMap[info.tag]
+		if r then
+			out[#out + 1] = string.format("slot%d tag=%s: 单次=%d(类型%d) 群体=%d(类型%d)",
+				info.slot, info.tag, r.s or 0, r.st or 0, r.g or 0, r.gt or 0)
+		end
+	end
+	if #out == 0 then out[1] = "（队伍为空）" end
+	return out
+end
+
 local function fmtDefenseRows(infos, takenMap, healMap, recvMap, summonTakenMap)
 	local out = {}
 	for _, info in ipairs(infos) do
@@ -2815,18 +3046,23 @@ function gsCombatStats_Dump()
 	print("[gscs] === 累计（存档，含此前所有战斗）type_count=" .. TYPE_COUNT .. " ===")
 	for _, line in ipairs(fmtMemberRows(acc, infos)) do print("[gscs] " .. line) end
 	print("[gscs] " .. fmtSummonLine(accSummon, accSummonBy, infos))
+	print("[gscs] 最高单次: " .. string.format("单次=%d(类型%d) 群体=%d(类型%d)",
+		MX.team.s, MX.team.st, MX.team.g, MX.team.gt))
+	for _, line in ipairs(MX.hit.fmtRows(infos, MX.acc)) do print("[gscs] " .. line) end
 	print("[gscs] 承伤（phys=物理 / magic=非物理）:")
 	for _, line in ipairs(fmtDefenseRows(infos, accTaken, accHeal, accHealRecv, accTakenSummon)) do print("[gscs] " .. line) end
 
 	print("[gscs] === 本场 tick=" .. battle.lastTick .. " events=" .. battle.events .. " ===")
 	for _, line in ipairs(fmtMemberRows(cur, infos)) do print("[gscs] " .. line) end
 	print("[gscs] " .. fmtSummonLine(curSummon, curSummonBy, infos))
+	for _, line in ipairs(MX.hit.fmtRows(infos, MX.cur)) do print("[gscs] " .. line) end
 	print("[gscs] 承伤:")
 	for _, line in ipairs(fmtDefenseRows(infos, curTaken, curHeal, curHealRecv, curTakenSummon)) do print("[gscs] " .. line) end
 
 	print("[gscs] === 上一场 ===")
 	for _, line in ipairs(fmtMemberRows(last, infos)) do print("[gscs] " .. line) end
 	print("[gscs] " .. fmtSummonLine(lastSummon, lastSummonBy, infos))
+	for _, line in ipairs(MX.hit.fmtRows(infos, MX.last)) do print("[gscs] " .. line) end
 	print("[gscs] 承伤:")
 	for _, line in ipairs(fmtDefenseRows(infos, lastTaken, lastHeal, lastHealRecv, lastTakenSummon)) do print("[gscs] " .. line) end
 end
@@ -2924,7 +3160,7 @@ if type(EEex_GameState_AddInitializedListener) == "function" then
 			end
 		end)
 		gscs.panelOpen = false
-		panelRefreshedAt = 0
+		PTIME.panel = 0
 		SPARK.at = 0
 		if not ok then print("[gscs] 初始化清面板栈失败（忽略）") end
 	end)
@@ -2972,7 +3208,7 @@ if type(EEex_Menu_AddAfterMainFileLoadedListener) == "function" then
 			note("[gscs] 缺少 EEex_Menu_LoadFile，面板不可用")
 		end
 
-		-- 语言表由 override/M_GSCS_I18N_<lang>.lua 自动加载；切语言时清缓存
+		-- 语言表由 override/M_GSCSZ.lua、M_GSCSE.lua 自动加载；切语言时清缓存
 		if type(EEex_Menu_AddTranslationLoadedListener) == "function" then
 			EEex_Menu_AddTranslationLoadedListener(function() langCache = nil end)
 		end

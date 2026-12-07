@@ -22,12 +22,12 @@
 225	col.next	-	216	13
 226	col.value	-	80	15
 
-230	title.cur	view:view,sec:int,hits:int,peak:num,avg:num	498	15
-231	title.last	view:view,sec:int,peak:num,avg:num	498	15
-232	title.acc	view:view,peak:num	498	15
-233	title.type	view:view,name:name,pos:int,total:int,peak:num	498	15
-234	title.graph	view:view,peak:num,avg:num,axis:num,sec:int	498	15
-235	title.no_battle	view:view	498	15
+230	title.cur	view:view,sec:int,peak:num,avg:num,hit:num	545	14
+231	title.last	view:view,sec:int,peak:num,avg:num,hit:num	545	14
+232	title.acc	view:view,peak:num,hit:num	545	14
+233	title.type	view:view,name:name,pos:int,total:int,peak:num,hit:num	545	14
+234	title.graph	view:view,peak:num,avg:num,sec:int,hit:num	545	14
+235	title.no_battle	view:view	545	14
 
 240	footer.party	party:num,summon:num	452	14
 241	footer.type.all	name:name,count:int	452	14
@@ -50,6 +50,7 @@
 272	type.stunning	-	732	16
 273	type.pure	-	732	16
 274	type.other	-	732	16
+275	type.summon	-	732	16
 
 300	help.title	-	498	15
 301	help.h.views	-	350	13
