@@ -50,7 +50,7 @@ GSCS_L10N_TABLES["en_US"] = {
 	["help.views.2"] = "Current: this fight; then Previous.",
 	["help.views.3"] = "Previous: last fight (memory only).",
 	["help.views.4"] = "Types: member mix, top 6 + rest.",
-	["help.views.5"] = "Graph: per-member DPR over time.",
+	["help.views.5"] = "Graph: two panels of 3, one scale.",
 	["help.h.controls"] = "Controls",
 	["help.controls.1"] = "Click a header to sort.",
 	["help.controls.2"] = "Click a member row for type detail.",
@@ -71,4 +71,5 @@ GSCS_L10N_TABLES["en_US"] = {
 	["help.notes.3"] = "Pause not timed; fight cap 1 hour.",
 	["help.notes.4"] = "Total ≠ current + previous.",
 	["help.notes.5"] = "4+ digits use K / M / B.",
+	["help.controls.5"] = "Graph: click legend to solo; again to undo.",
 }

@@ -17,7 +17,7 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.17.0"
+gscs.VERSION = "0.18.0"
 
 ------------------------------------------------------------
 -- 多语言取词
@@ -1928,14 +1928,16 @@ end
 -- 常量全塞进一个表：主 chunk 的 local 上限是 200，别再一个一个开
 ------------------------------------------------------------
 local SPARK = {
-	-- 11 行 + 一行 X 轴刻度，正好放进 170px（11×14 = 154，余 16）
+	-- 11 行 × 每行 8 档 = 87 档；分幅时上半幅 5 行、下半幅 5 行，第 6 行留空当分隔
 	ROWS = 11, SUB = 8, COLS = 60,
 	BLOCKS = { "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" },
 	cache = {}, axis = 1, axisKey = nil, at = 0,
 	colorOfTag = {},   -- tag -> 颜色号 0..5（跟着人走，不跟槽位）
 	colorTag = {},     -- 颜色号 -> tag（每个 refreshTeam 重建）
+	sel = {}, selOrder = {},   -- 图例点选：空 = 全部；1 人整幅；2 人上下对照
+	full = false, usedTop = false, usedBot = false,
 }
-SPARK.LEVELS = SPARK.ROWS * SPARK.SUB - 1     -- 95
+SPARK.LEVELS = SPARK.ROWS * SPARK.SUB - 1     -- 87
 local sparkDbgAt = 0
 
 -- 纵轴上限取 1 / 1.5 / 2 / 3 / 5 / 7 / 10 × 10^n，避免每帧换轴导致整图跳动
@@ -1982,6 +1984,76 @@ function SPARK.assignColors()
 	end
 end
 
+-- 选中状态 → 分层表：0 上半幅 / 1 下半幅 / 2 整幅；没被选中的不放进表（整条不出字）。
+-- 空选 = 6 人按颜色号 0-2 上、3-5 下；选 1 人 = 整幅（87 档）；选 2 人 = 先选的在上、后选的在下。
+function SPARK.layout()
+	-- 颜色号空了（人离队）就把旧选择一起清掉，免得新人拿到这个颜色时被误选
+	for i = #SPARK.selOrder, 1, -1 do
+		local c = SPARK.selOrder[i]
+		if not SPARK.colorTag[c] then
+			SPARK.sel[c] = nil
+			table.remove(SPARK.selOrder, i)
+		end
+	end
+	local out, n = {}, 0
+	for i = 1, #SPARK.selOrder do
+		if SPARK.colorTag[SPARK.selOrder[i]] then n = n + 1 end
+	end
+	if n == 0 then
+		for c = 0, 5 do
+			if SPARK.colorTag[c] then out[c] = (c < 3) and 0 or 1 end
+		end
+		return out, n
+	end
+	if n == 1 then
+		for i = 1, #SPARK.selOrder do
+			local c = SPARK.selOrder[i]
+			if SPARK.colorTag[c] then out[c] = 2 end
+		end
+		return out, n
+	end
+	if n == 2 then
+		local first = true
+		for i = 1, #SPARK.selOrder do
+			local c = SPARK.selOrder[i]
+			if SPARK.colorTag[c] then
+				out[c] = first and 0 or 1
+				first = false
+			end
+		end
+		return out, n
+	end
+	for i = 1, #SPARK.selOrder do
+		local c = SPARK.selOrder[i]
+		if SPARK.colorTag[c] then out[c] = (c < 3) and 0 or 1 end
+	end
+	return out, n
+end
+
+function SPARK.selKey()
+	if #SPARK.selOrder == 0 then return "-" end
+	return table.concat(SPARK.selOrder, ",")
+end
+
+-- 图例点击：加入 / 移出「只看这几人」；改完立刻重算（清掉轴缓存，纵轴按新集合重取）
+function gsCombatStats_SparkSolo(c)
+	if gscs.view ~= "graph" or not meta.loaded or type(c) ~= "number" then return end
+	SPARK.refresh()
+	if not SPARK.colorTag[c] then return end   -- 空图例格（那个颜色没人）不响应
+	if SPARK.sel[c] then
+		SPARK.sel[c] = nil
+		for i = #SPARK.selOrder, 1, -1 do
+			if SPARK.selOrder[i] == c then table.remove(SPARK.selOrder, i) end
+		end
+	else
+		SPARK.sel[c] = true
+		SPARK.selOrder[#SPARK.selOrder + 1] = c
+	end
+	SPARK.axisKey = nil
+	SPARK.at = 0
+	SPARK.refresh()
+end
+
 local function infoOfTag(tag)
 	if not tag then return nil end
 	for i = 0, SLOT_COUNT - 1 do
@@ -2007,6 +2079,7 @@ function SPARK.build()
 	end
 
 	SPARK.assignColors()
+	local panel, nSel = SPARK.layout()
 	local vals, rawMax, rawCol = {}, 0, -1
 	for s = 0, SLOT_COUNT - 1 do
 		local tag = SPARK.colorTag[s]
@@ -2024,15 +2097,15 @@ function SPARK.build()
 				if n > 0 then v = sum * ROUND_SEC / n end
 			end
 			row[c] = v
-			if v > rawMax then rawMax = v; rawCol = c end
+			if panel[s] and v > rawMax then rawMax = v; rawCol = c end
 		end
 		vals[s] = row
 	end
 
-	-- 纵轴取最大值（0.14.1 起回到最大值，便于复现「单点拉爆」的观感）；
-	-- 打的过程中只升不降，换场 / 换视图才重置
+	-- 纵轴取「画面里看得见的那几条」的最大值（只选一个人时就是这个人的最大值）；
+	-- 打的过程中只升不降，换场 / 换视图 / 换选中集合才重置
 	local axis = SPARK.niceCeil(rawMax)
-	local key = gscs.view .. ":" .. tostring(battle.startTick)
+	local key = gscs.view .. ":" .. tostring(battle.startTick) .. ":" .. SPARK.selKey()
 	if key == SPARK.axisKey and axis < SPARK.axis then axis = SPARK.axis end
 	SPARK.axisKey = key
 	SPARK.axis = axis
@@ -2042,22 +2115,41 @@ function SPARK.build()
 	SPARK.dbgSec = maxSec or 0
 	SPARK.dbgSpan = span
 
+	-- 半幅 = 5 行 × 8 档 = 40 档（0..39）；上半幅从第 48 档起（第 0..4 行），
+	-- 第 5 行（40..47 档）留空，两幅之间才有条缝。
+	local halfRows = math.floor(ROWS / 2)                 -- 5
+	local HALF = halfRows * SUB - 1                       -- 39
+	local BASE_TOP = (ROWS - 1 - (halfRows - 1)) * SUB    -- 48
+	local usedTop, usedBot = false, false
+	for s = 0, SLOT_COUNT - 1 do
+		if panel[s] == 0 then usedTop = true
+		elseif panel[s] == 1 then usedBot = true end
+	end
+	SPARK.full = (nSel == 1)
+	SPARK.usedTop = usedTop or SPARK.full
+	SPARK.usedBot = usedBot or SPARK.full
+
 	local cache = {}
 	for s = 0, SLOT_COUNT - 1 do
 		local lines = {}
 		for r = 0, ROWS - 1 do lines[r] = {} end
-		if SPARK.colorTag[s] then
+		local p = panel[s]
+		if p and SPARK.colorTag[s] then
+			local loLvl, hiLvl
+			if p == 2 then loLvl, hiLvl = 0, LEVELS
+			elseif p == 0 then loLvl, hiLvl = BASE_TOP, BASE_TOP + HALF
+			else loLvl, hiLvl = 0, HALF end
 			local prev = -1
 			for c = 0, COLS - 1 do
 				if not valid[c] then
 					prev = -1
 				else
 					local v = vals[s][c]
-					local h = 0
+					local h = loLvl
 					if v > 0 and axis > 0 then
-						h = math.floor(v / axis * LEVELS + 0.5)
-						if h < 0 then h = 0 end
-						if h > LEVELS then h = LEVELS end
+						h = loLvl + math.floor(v / axis * (hiLvl - loLvl) + 0.5)
+						if h < loLvl then h = loLvl end
+						if h > hiLvl then h = hiLvl end
 					end
 					-- 把「上一列的高度 → 这一列的高度」之间整段补满，
 					-- 否则相邻两列落差大时看起来就是一堆孤立的点（碎）
@@ -2123,14 +2215,22 @@ function gsCombatStats_Spark(s, row)
 	return out
 end
 
--- 纵轴刻度：0 = 顶（axisMax）/ 1 = 中 / 2 = 底 0
+-- 纵轴刻度：0 上半幅顶 / 1 上半幅底 / 2 下半幅顶 / 3 下半幅底（两幅共用同一个轴）
+-- 只看一人时整幅，只有 0（顶）和 3（底）有字
 function gsCombatStats_SparkY(k)
 	if gscs.view ~= "graph" or not meta.loaded then return "" end
 	SPARK.refresh()
-	local a = SPARK.axis
-	if k == 0 then return gsCombatStats_Num(math.floor(a + 0.5)) end
-	if k == 1 then return gsCombatStats_Num(math.floor(a / 2 + 0.5)) end
-	return "0"
+	local axis = gsCombatStats_Num(math.floor(SPARK.axis + 0.5))
+	if SPARK.full then
+		if k == 0 then return axis end
+		if k == 3 then return "0" end
+		return ""
+	end
+	if k == 0 then return SPARK.usedTop and axis or "" end
+	if k == 1 then return SPARK.usedTop and "0" or "" end
+	if k == 2 then return SPARK.usedBot and axis or "" end
+	if k == 3 then return SPARK.usedBot and "0" or "" end
+	return ""
 end
 
 -- 横轴刻度：0 = 左 / 1 = 中 / 2 = 右，单位秒
@@ -2145,12 +2245,14 @@ function gsCombatStats_SparkX(k)
 end
 
 -- 图例：色块 + 名字（颜色号 → 那个人；颜色在 .menu 里按颜色号静态写好）
+-- 点一下 = 只看这几人（▶ 打头），再点取消；空选就是全部 6 人
 function gsCombatStats_SparkLegend(c)
 	if gscs.view ~= "graph" or not meta.loaded then return "" end
 	SPARK.refresh()
 	local info = infoOfTag(SPARK.colorTag[c])
 	if not info then return "" end
-	return "■ " .. displayNameOf(info.sprite)
+	local pick = SPARK.sel[c] and "▶ " or "■ "
+	return pick .. displayNameOf(info.sprite)
 end
 
 function gsCombatStats_PanelHas(i)
@@ -2380,6 +2482,7 @@ local HELP_VIEW_KEYS = {
 }
 local HELP_CONTROL_KEYS = {
 	"help.controls.1", "help.controls.2", "help.controls.3", "help.controls.4",
+	"help.controls.5",
 }
 local HELP_DEF_KEYS = {
 	"help.defs.1", "help.defs.2", "help.defs.3", "help.defs.4",
@@ -2803,6 +2906,8 @@ if type(EEex_GameState_AddDestroyedListener) == "function" then
 		SPARK.at = 0
 		SPARK.colorOfTag = {}
 		SPARK.colorTag = {}
+		SPARK.sel = {}
+		SPARK.selOrder = {}
 		slotInfo = {}
 		teamTags = {}
 	end)

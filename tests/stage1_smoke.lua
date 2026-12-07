@@ -796,12 +796,42 @@ end
 expect("分人曲线：11 行都是 60 列", rowsOk)
 -- 这一场只有 6 个桶（6 列），每列在该人的高度上落一个字
 expect("分人曲线：6 列各一个块字符", marks == 6, tostring(marks))
+-- 上下两幅：上半幅只占第 0..4 行，第 5 行留空当分隔
+local topOnly = true
+for r = 5, 10 do
+	local ln = gsCombatStats_Spark(0, r) or ""
+	if ln:gsub(" ", "") ~= "" then topOnly = false end
+end
+expect("分人曲线：上半幅只占 0..4 行", topOnly)
 expect("分人曲线：标题带纵轴", gsCombatStats_PanelTitle():find("纵轴 200") ~= nil,
 	gsCombatStats_PanelTitle())
--- 坐标轴与图例
+-- 坐标轴：上幅顶/底、下幅顶/底各一格；只有上幅有人时下幅两个留空
 expect("分人曲线：纵轴顶格 = axisMax", gsCombatStats_SparkY(0) == "200",
 	tostring(gsCombatStats_SparkY(0)))
-expect("分人曲线：纵轴底格 = 0", gsCombatStats_SparkY(2) == "0")
+expect("分人曲线：上幅底格 = 0", gsCombatStats_SparkY(1) == "0")
+expect("分人曲线：没人的下幅不出刻度",
+	gsCombatStats_SparkY(2) == "" and gsCombatStats_SparkY(3) == "",
+	tostring(gsCombatStats_SparkY(2)) .. "|" .. tostring(gsCombatStats_SparkY(3)))
+-- 图例点选：1 人 = 整幅；2 人 = 上下对照；再点取消
+gsCombatStats_SparkSolo(0)
+expect("曲线点选：图例变 ▶", gsCombatStats_SparkLegend(0):find("▶ ") == 1,
+	tostring(gsCombatStats_SparkLegend(0)))
+expect("曲线点选：整幅只有顶/底刻度",
+	gsCombatStats_SparkY(0) == "200" and gsCombatStats_SparkY(3) == "0"
+		and gsCombatStats_SparkY(1) == "" and gsCombatStats_SparkY(2) == "")
+local function blank(s) return (s or ""):gsub(" ", "") == "" end
+expect("曲线点选：没选中的人不出字", blank(gsCombatStats_Spark(1, 10)),
+	tostring(#gsCombatStats_Spark(1, 10)))
+gsCombatStats_SparkSolo(1)
+expect("曲线点选：两人上下对照",
+	gsCombatStats_SparkY(2) == "200" and gsCombatStats_SparkY(3) == "0")
+expect("曲线点选：第二人在下半幅",
+	blank(gsCombatStats_Spark(1, 0)) and not blank(gsCombatStats_Spark(1, 10)))
+gsCombatStats_SparkSolo(0)
+gsCombatStats_SparkSolo(1)
+expect("曲线点选：再点恢复全部",
+	gsCombatStats_SparkLegend(0):find("■ ") == 1 and gsCombatStats_SparkY(1) == "0",
+	tostring(gsCombatStats_SparkLegend(0)))
 expect("分人曲线：横轴从 0s 起", gsCombatStats_SparkX(0) == "0s")
 expect("分人曲线：图例有名字", gsCombatStats_SparkLegend(0):find("■") ~= nil,
 	tostring(gsCombatStats_SparkLegend(0)))
@@ -992,6 +1022,8 @@ expect("帮助：视图 5 条",
 		and gsCombatStats_HelpText("views",6) == "")
 expect("帮助：定义 8 条",
 	gsCombatStats_HelpText("defs",8) ~= "" and gsCombatStats_HelpText("defs",9) == "")
+expect("帮助：操作 5 条",
+	gsCombatStats_HelpText("controls",5) ~= "" and gsCombatStats_HelpText("controls",6) == "")
 expect("帮助：版本行", gsCombatStats_HelpVersion():find("gsCombatStats v") == 1,
 	gsCombatStats_HelpVersion())
 expect("帮助：页脚留空", gsCombatStats_PanelFooter() == "")

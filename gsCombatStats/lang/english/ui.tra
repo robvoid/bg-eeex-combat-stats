@@ -102,7 +102,7 @@
 // help.views.4
 @305 = ~Types: member mix, top 6 + rest.~
 // help.views.5
-@306 = ~Graph: per-member DPR over time.~
+@306 = ~Graph: two panels of 3, one scale.~
 // help.h.controls
 @307 = ~Controls~
 // help.controls.1
@@ -113,6 +113,8 @@
 @310 = ~In Types, ◀ ▶ switch members.~
 // help.controls.4
 @311 = ~F8 panel; F9 dump; ? this page.~
+// help.controls.5
+@327 = ~Graph: click legend to solo; again to undo.~
 // help.h.defs
 @312 = ~Definitions~
 // help.defs.1

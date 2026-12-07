@@ -842,7 +842,7 @@ menu
 
 	label
 	{
-		area 146 292 46 28
+		area 146 278 46 28
 		enabled true
 		text lua "gsCombatStats_SparkY(1)"
 		text point 12
@@ -852,9 +852,19 @@ menu
 
 	label
 	{
-		area 146 362 46 28
+		area 146 306 46 28
 		enabled true
 		text lua "gsCombatStats_SparkY(2)"
+		text point 12
+		text align right center
+		text color 170 170 170 255
+	}
+
+	label
+	{
+		area 146 362 46 28
+		enabled true
+		text lua "gsCombatStats_SparkY(3)"
 		text point 12
 		text align right center
 		text color 170 170 170 255
@@ -890,9 +900,10 @@ menu
 		text color 170 170 170 255
 	}
 
+	-- 图例文字用 label 画（label 不吃点击），点击交给后面 6 个不带 bam 的 button 热区。
 	label
 	{
-		area  150 408 190 20
+		area  150 174 190 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(0)"
 		text point 13
@@ -902,7 +913,7 @@ menu
 
 	label
 	{
-		area  350 408 190 20
+		area  350 174 190 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(1)"
 		text point 13
@@ -912,7 +923,7 @@ menu
 
 	label
 	{
-		area  550 408 190 20
+		area  550 174 190 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(2)"
 		text point 13
@@ -922,7 +933,7 @@ menu
 
 	label
 	{
-		area  150 430 190 20
+		area  150 196 190 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(3)"
 		text point 13
@@ -932,7 +943,7 @@ menu
 
 	label
 	{
-		area  350 430 190 20
+		area  350 196 190 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(4)"
 		text point 13
@@ -942,12 +953,55 @@ menu
 
 	label
 	{
-		area  550 430 190 20
+		area  550 196 190 20
 		enabled true
 		text lua "gsCombatStats_SparkLegend(5)"
 		text point 13
 		text align left center
 		text color 255 255 255 255
+	}
+
+	-- 无 bam 的 button 只提供点击热区（原版 UI.MENU 也是这样用的），不画任何东西。
+	button
+	{
+		area  150 174 190 20
+		action "gsCombatStats_SparkSolo(0)"
+		actionAlt "gsCombatStats_SparkSolo(0)"
+	}
+
+	button
+	{
+		area  350 174 190 20
+		action "gsCombatStats_SparkSolo(1)"
+		actionAlt "gsCombatStats_SparkSolo(1)"
+	}
+
+	button
+	{
+		area  550 174 190 20
+		action "gsCombatStats_SparkSolo(2)"
+		actionAlt "gsCombatStats_SparkSolo(2)"
+	}
+
+	button
+	{
+		area  150 196 190 20
+		action "gsCombatStats_SparkSolo(3)"
+		actionAlt "gsCombatStats_SparkSolo(3)"
+	}
+
+	button
+	{
+		area  350 196 190 20
+		action "gsCombatStats_SparkSolo(4)"
+		actionAlt "gsCombatStats_SparkSolo(4)"
+	}
+
+	button
+	{
+		area  550 196 190 20
+		action "gsCombatStats_SparkSolo(5)"
+		actionAlt "gsCombatStats_SparkSolo(5)"
 	}
 
 	--------------- 队员行（固定 6 行，空位整行不画）---------------
@@ -1635,6 +1689,16 @@ menu
 		area 150 350 360 16
 		enabled true
 		text lua "gsCombatStats_HelpText('controls',4)"
+		text point 11
+		text align left center
+		text color 210 210 210 255
+	}
+
+	text
+	{
+		area 150 366 360 16
+		enabled true
+		text lua "gsCombatStats_HelpText('controls',5)"
 		text point 11
 		text align left center
 		text color 210 210 210 255
