@@ -17,7 +17,7 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.19.0"
+gscs.VERSION = "0.20.2"
 
 ------------------------------------------------------------
 -- 多语言取词
@@ -382,6 +382,8 @@ local function loadAcc()
 		if not ver or ver < 3 then
 			meta.loaded = true
 			safeSetInt("gsdmg_ver", SCHEMA)
+			note(string.format("[gscs] 会话数据：schema=%s，本档没有历史，累计从 0 起算",
+				tostring(ver)))
 			return
 		end
 	end
@@ -398,6 +400,8 @@ local function loadAcc()
 	dirtyTags = {}
 	sumDirty = false
 	if ver ~= SCHEMA then safeSetInt("gsdmg_ver", SCHEMA) end
+	note(string.format("[gscs] 会话数据：schema=%d，历史累计已从 GAM 读回（全队最高 DPR=%d）",
+		SCHEMA, peakTeam))
 end
 
 -- 首次见到某个 tag 时从 GAM 读一次；之后内存为准
@@ -1602,15 +1606,18 @@ function gsCombatStats_HealDone(targetSprite)
 		fileLog(line)
 	end
 
+	-- 会话同步（读档 / 长休息）跟「这次治疗算不算数」无关，必须放在下面的早退之前：
+	-- 场上最常见的治疗事件正是 srcId=-1 的周期自愈（日志里几秒一条），放在早退之后
+	-- 就只能等「下一次真实伤害」才发现换了档 —— 读档后按 F8 会看到一片 0。
+	local now = nowTicks()
+	syncSession(now)
+
 	-- srcId <= 0 = effect 根本没有来源（再生类周期自愈，实测 srcType=0/srcRes=[]/amtIn=1）。
 	-- 它既不是「谁提供的治疗」，也不该算「被谁治疗」，单独计数，只写日志。
 	if rec.srcId <= 0 then
 		if healed > 0 then healCounters.self = healCounters.self + 1 end
 		return
 	end
-
-	local now = nowTicks()
-	syncSession(now)
 
 	if gscs.HEAL_ACCOUNT and healed > 0 and targetSprite then
 		local ok, err = pcall(recordHeal, rec, healed, targetSprite)
@@ -1829,6 +1836,9 @@ end
 ------------------------------------------------------------
 function gsCombatStats_GetParty()
 	local out = {}
+	-- 读档后引擎会自动销毁旧会话（EEex_GameState_AddDestroyedListener），内存当场清空；
+	-- 重新读 GAM 只在 syncSession 里做。面板要是先于下一次伤害打开，这里补读一次。
+	if not meta.loaded then loadAcc() end
 	if not meta.loaded then return out end
 	local infos = refreshTeam()
 	for _, info in ipairs(infos) do
@@ -1844,6 +1854,7 @@ function gsCombatStats_GetParty()
 end
 
 function gsCombatStats_GetStats()
+	if not meta.loaded then loadAcc() end   -- F9 快照同理：读档后先补读一次
 	return {
 		acc = acc, accSummon = accSummon, accSummonBy = accSummonBy, accTaken = accTaken,
 		accHeal = accHeal, accHealRecv = accHealRecv, accTakenSummon = accTakenSummon,
@@ -2181,7 +2192,15 @@ local SPARK = {
 	-- （14px 行距时每行之间空 5–6px，看着像被切成横条）。
 	ROWS = 16, SUB = 8, COLS = 60,
 	BLOCKS = { "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" },
-	cache = {}, axis = 1, axisKey = nil, at = 0,
+	-- 空列必须用 1em 宽的空白，不能用 ASCII 空格：中文 TTF（HANBOLD）里 U+0020
+	-- 只有 0.5em，而块字符是 1em。一行里每多一个空格，后面的字形就左移半格，
+	-- 于是 16 行各自压缩的比例不一样、列对不齐 → 柱子里出现竖向黑缝/空洞
+	-- （2026-12-08 用户第二次报「黑色空洞」，截图量出单空列只占 4–5px、块字符 11px）。
+	-- 用 U+3000 全角空格而不是 U+2003：两者在 HANBOLD / NOTOSANS 里都是 1em，
+	-- 但 SIMSUN（另一支常见中文 UI 字体）**没有 U+2003**、只有 U+3000；
+	-- 块字符本身是 1em 的字体里，U+3000 一律也是 1em。
+	BLANK = "\227\128\128",
+	cache = {}, axis = 1, axisKey = nil, at = 0, lastCol = 0,
 	colorOfTag = {},   -- tag -> 颜色号 0..5（跟着人走，不跟槽位）
 	colorTag = {},     -- 颜色号 -> tag（每个 refreshTeam 重建）
 	sel = {}, selOrder = {},   -- 图例点选：空 = 全部；选了就只画这几条
@@ -2311,6 +2330,8 @@ function SPARK.build()
 	for c = 0, COLS - 1 do
 		valid[c] = map ~= nil and maxSec ~= nil and (c * span) <= maxSec
 	end
+	-- 最后一列有数据的列号：横轴刻度用它对齐（刻度是带 1em 空白的字符串，见 SparkX）
+	SPARK.lastCol = (maxSec and maxSec > 0) and math.min(COLS - 1, math.floor(maxSec / span)) or 0
 
 	SPARK.assignColors()
 	local panel, nSel = SPARK.layout()
@@ -2376,12 +2397,20 @@ function SPARK.build()
 				end
 			end
 			-- 从高到低往上盖：先画的在下，后画的（矮的）盖住基线那几格
+			-- 字形只看「这一列最高的那根填到这一格哪儿」，跟谁占这一格无关：
+			-- 分数块（▁▂▃…）是从格子**底部**往上长的，矮的柱顶用它画会把别人填满的
+			-- 那一格抠掉 1/8–7/8，高的柱子看着就像悬在基线上方、底下空一条缝
+			-- （用户：「下方是空的」，截图里基线那条贯穿全宽的细线就是这么来的）。
+			-- 整格被填满（最高的那根越过格子顶）就画整块；矮的柱顶只是被画高了不到一格。
+			local hMax = ordH[1] or 0
 			for i = 1, n do
 				local s, h = ordS[i], ordH[i]
 				for lvl = 0, h do
-					local r = ROWS - 1 - math.floor(lvl / SUB)
+					local k = math.floor(lvl / SUB)
+					local r = ROWS - 1 - k
+					local lo = k * SUB
 					owner[r][c] = s
-					glyph[r][c] = (lvl == h) and SPARK.BLOCKS[(h % SUB) + 1] or "█"
+					glyph[r][c] = (hMax >= lo + SUB - 1) and "█" or SPARK.BLOCKS[hMax - lo + 1]
 				end
 			end
 		end
@@ -2394,7 +2423,7 @@ function SPARK.build()
 			-- 注意：table.concat 只认 1..n，列下标从 0 开始会丢掉第一列
 			local buf = {}
 			for c = 0, COLS - 1 do
-				buf[c + 1] = (owner[r][c] == s) and glyph[r][c] or " "
+				buf[c + 1] = (owner[r][c] == s) and glyph[r][c] or SPARK.BLANK
 			end
 			out[r] = table.concat(buf)
 		end
@@ -2446,15 +2475,29 @@ function gsCombatStats_SparkY(k)
 	return gsCombatStats_Num(math.floor(SPARK.axis * f + 0.5))
 end
 
--- 横轴刻度：0 = 左 / 1 = 中 / 2 = 右，单位秒
+-- 横轴刻度：0 = 左 / 1 = 中 / 2 = 右，单位秒。
+-- 位置不靠 .menu 里的静态 x，而是用 1em 空白把文字顶到对应的那一列上：
+-- 曲线一行就是一列一个字符，刻度用同一套排版（同为 point 10、同为左对齐、
+-- 同一个起点 x=196），所以字宽怎么变都不会和柱子错位。
+-- 注意：刻度元素的 text point 必须和曲线行一致，否则 1em 不等于一列。
 function gsCombatStats_SparkX(k)
 	if gscs.view ~= "graph" or not meta.loaded then return "" end
 	local _, _, dur = secSet()
 	if not dur or dur <= 0 then return "" end
+	SPARK.refresh()
 	local total = math.max(1, math.floor(dur + 0.5))
-	if k == 0 then return "0s" end
-	if k == 1 then return string.format("%ds", math.floor(total / 2)) end
-	return string.format("%ds", total)
+	local last = SPARK.lastCol or (SPARK.COLS - 1)
+	local txt, pad
+	if k == 0 then
+		txt, pad = "0s", 0                                  -- 第 0 列左边缘
+	elseif k == 1 then
+		txt, pad = string.format("%ds", math.floor(total / 2)), math.floor(last / 2) - 1
+	else
+		txt, pad = string.format("%ds", total), last - 1    -- 右端那列
+	end
+	if pad < 0 then pad = 0 end
+	if pad > SPARK.COLS - 4 then pad = SPARK.COLS - 4 end  -- 「105s」约 2em，别顶出画布
+	return string.rep(SPARK.BLANK, pad) .. txt
 end
 
 -- 图例：色块 + 名字（颜色号 → 那个人；颜色在 .menu 里按颜色号静态写好）
@@ -2589,6 +2632,7 @@ function gsCombatStats_PanelTitle()
 	local view = gscs.view
 	local label = viewLabel(view)
 	-- 会话已销毁（退出到主菜单）时不能碰引擎对象，否则面板还会被画一帧就崩
+	if not meta.loaded then loadAcc() end
 	if not meta.loaded then return label end
 	-- 每帧都会求值：队伍扫描 / 排序 / 类型明细都限到 1 秒一次
 	local now = nowTicks()
@@ -2681,9 +2725,12 @@ function gsCombatStats_PanelFooter()
 end
 
 ------------------------------------------------------------
--- 帮助页：第六个视图，? 按钮开关；四段纯文本，一行一个 key
+-- 帮助页：第六个视图，? 按钮开关
+-- 一页只显示一段（左侧 4 个子项切换），所以正文从 11pt 放大到 15pt，
+-- 字号够大才读得下去；8 行是四段里最长的一段（数据定义）。
 ------------------------------------------------------------
 gscs.helpBack = "cur"
+gscs.helpPage = "views"      -- 左侧选中的子页：views / controls / defs / notes
 
 local HELP_HEADS = {
 	views = "help.h.views",
@@ -2723,6 +2770,35 @@ function gsCombatStats_HelpText(group, i)
 	local keys = HELP_LINES[group]
 	local key = keys and keys[i]
 	return key and gsCombatStats_T(key) or ""
+end
+
+-- 左侧子项列表：选中的那只用 ▼（展开），其余 ▶，让人一眼看出能点
+-- 只用 ▼/▶（U+25BC/U+25B6）：中文常用字体都有；▸(U+25B8) 在有些 CJK 字体里缺字形。
+function gsCombatStats_HelpTab(id)
+	local head = HELP_HEADS[id]
+	if gscs.view ~= "help" or not head then return "" end
+	return ((gscs.helpPage == id) and "▼ " or "▶ ") .. gsCombatStats_T(head)
+end
+
+-- 点左侧子项：只切页，不离开帮助页
+function gsCombatStats_HelpPick(id)
+	if gscs.view == "help" and HELP_LINES[id] then gscs.helpPage = id end
+	return ""
+end
+
+-- 子项只在帮助页存在（.menu 里当 enabled 用）：表格页里它们排在队员行之后，
+-- 若一直占位会把队员名的点击吃掉。
+function gsCombatStats_HelpVis()
+	return gscs.view == "help"
+end
+
+-- 右侧正文：标题取当前子页，行号从 1 数到 8（最长的一段）
+function gsCombatStats_HelpCatHead()
+	return gsCombatStats_HelpHead(gscs.helpPage)
+end
+
+function gsCombatStats_HelpRow(i)
+	return gsCombatStats_HelpText(gscs.helpPage, i)
 end
 
 function gsCombatStats_HelpButton()

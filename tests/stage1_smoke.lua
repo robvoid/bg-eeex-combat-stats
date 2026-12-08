@@ -21,8 +21,10 @@ print = function(s) output[#output + 1] = tostring(s) end
 
 local GLOBALS = {}
 local G_fail = false
+local G_reads = { ver = 0 }        -- 数一下「从 GAM 读 schema」发生了几次
 function EEex_GameState_GetGlobalInt(name)
 	if G_fail then error("no game") end
+	if name == "gsdmg_ver" then G_reads.ver = G_reads.ver + 1 end
 	return GLOBALS[name] or 0
 end
 function EEex_GameState_SetGlobalInt(name, value)
@@ -485,11 +487,15 @@ expect("承伤落盘 magic", GLOBALS["gsdmg_tku13_2"] == 9, tostring(GLOBALS["gs
 expect("敌人挨打不算承伤", S().accTaken["u11"][1] == 0 and S().accTaken["u11"][2] == 0)
 
 ------------------------------------------------------------
--- 8) 会话销毁：内存清零，下次事件从 GAM 重载
+-- 8) 会话销毁：内存清零，取数（F8/F9）或下一次事件都会从 GAM 重载
+--    读到 1011 是销毁前落盘的累计：说明没有「等下一次伤害」的空窗
 ------------------------------------------------------------
 assert(listeners.destroyed, "应注册销毁监听")
 listeners.destroyed()
-expect("销毁后 loaded 复位", S().meta.loaded == false)
+local afterDestroy = gsCombatStats_GetStats()
+expect("销毁后取数立即补读（不等下一次伤害）",
+	afterDestroy.meta.loaded == true and afterDestroy.peakTeam == (GLOBALS["gsdmg_pk"] or 0),
+	tostring(afterDestroy.meta.loaded) .. " pk=" .. tostring(afterDestroy.peakTeam))
 
 G_ticks = 85000
 local e12 = makeSprite(-1, 100, "enemy")
@@ -816,12 +822,20 @@ local marks, rowsOk = 0, true
 local perRow = {}
 for r = 0, 15 do
 	local ln = gsCombatStats_Spark(0, r)
-	-- 空格 1 字节、全角块字符 3 字节；每列从基线填到数值，一列会有很多格
-	if type(ln) ~= "string" or #ln < 60 or #ln > 180 then rowsOk = false end
+	-- 每格都必须是 3 字节的 1em 字符（块字符或 U+2003 空白），60 格 = 180 字节
+	if type(ln) ~= "string" or #ln ~= 180 then rowsOk = false end
 	perRow[r] = blockCount(ln or "")
 	marks = marks + perRow[r]
 end
 expect("分人曲线：16 行都是 60 列", rowsOk)
+-- 0.20.1：空列用 U+3000（1em），不能用 ASCII 空格（中文 TTF 里只有 0.5em，
+-- 每行会按空格数各自压缩 → 16 行对不齐，柱子里出现竖向黑缝）。
+-- 选 U+3000 而不是 U+2003：SIMSUN 没有 U+2003，块字符字体里 U+3000 都是 1em
+local halfSpace = false
+for r = 0, 15 do
+	if (gsCombatStats_Spark(0, r) or ""):find(" ", 1, true) then halfSpace = true end
+end
+expect("分人曲线：空列是 1em 宽空白，没有半角空格", not halfSpace)
 -- 列值 = 这一列末尾往前 6 秒的伤害和（每秒 30 → 30/60/90/120/150/180），
 -- 轴 200、127 档：最高的第 6 列 h=114 到第 1 行，最短的第 1 列只到第 13 行。
 -- 柱子从基线填满 → 每行块数自上往下单调不减，最后一行 6 格、第 0 行空。
@@ -832,7 +846,7 @@ end
 expect("分人曲线：从基线填满（第 0 行空、末行 6 格、逐行不减）",
 	perRow[0] == 0 and perRow[15] == 6 and monotone,
 	("row0=%d row15=%d marks=%d"):format(perRow[0], perRow[15], marks))
-local function blank(s) return (s or ""):gsub(" ", "") == "" end
+local function blank(s) return (s or ""):gsub("\227\128\128", ""):gsub(" ", "") == "" end
 -- 纵轴上限不再写进标题（左边 4 个刻度就是 axisMax…0），改成「每列 N 秒 + 最高单次」
 expect("分人曲线：标题带每列秒数与单次", gsCombatStats_PanelTitle():find("每列 1 秒") ~= nil
 	and gsCombatStats_PanelTitle():find("单次 ") ~= nil,
@@ -863,7 +877,13 @@ gsCombatStats_SparkSolo(1)
 expect("曲线点选：再点恢复全部",
 	gsCombatStats_SparkLegend(0):find("■ ") == 1 and gsCombatStats_SparkY(0) == "200",
 	tostring(gsCombatStats_SparkLegend(0)))
+-- 横轴刻度不靠静态 x，而是用 1em 空白顶到对应的列（lastCol=5 → 中间 1 个、右端 4 个）
+local x1, x2 = gsCombatStats_SparkX(1), gsCombatStats_SparkX(2)
 expect("分人曲线：横轴从 0s 起", gsCombatStats_SparkX(0) == "0s")
+expect("分人曲线：横轴刻度用 1em 空白对齐到列上",
+	x1:sub(1, 3) == "\227\128\128" and x1:find("%d+s$") ~= nil
+		and x2:sub(1, 12) == string.rep("\227\128\128", 4) and x2:find("%d+s$") ~= nil,
+	x1 .. " | " .. x2)
 expect("分人曲线：图例有名字", gsCombatStats_SparkLegend(0):find("■") ~= nil,
 	tostring(gsCombatStats_SparkLegend(0)))
 -- 颜色跟着人（tag）走：改排序不能把颜色换到别人头上
@@ -901,12 +921,23 @@ expect("叠放：两人各有一色", cTall ~= nil and cShort ~= nil,
 	tostring(cTall) .. "/" .. tostring(cShort))
 -- 第 5 列：u11 的 6 秒窗口和 180（h=114，露到第 1 行），u13 只有 18（h=11，到第 14 行）
 expect("叠放：矮的压住基线，高的那根第 15 行让位",
-	cellAt(gsCombatStats_Spark(cTall, 15), 5) == " "
+	cellAt(gsCombatStats_Spark(cTall, 15), 5) == "\227\128\128"
 		and cellAt(gsCombatStats_Spark(cShort, 15), 5) == "█",
 	tostring(cellAt(gsCombatStats_Spark(cTall, 15), 5)) .. "|" ..
 		tostring(cellAt(gsCombatStats_Spark(cShort, 15), 5)))
-expect("叠放：矮的柱顶就是它自己的档位", cellAt(gsCombatStats_Spark(cShort, 14), 5) == "▄",
+expect("叠放：矮的柱顶那格画整块，不留黑缝",
+	cellAt(gsCombatStats_Spark(cShort, 14), 5) == "█",
 	tostring(cellAt(gsCombatStats_Spark(cShort, 14), 5)))
+-- 分数块只能出现在某列的柱顶：矮的柱顶（h=11，离第 14 行格顶还差 4 档）以前画成 ▄，
+-- 那一格其实被 180 那根整格填满，上半格被抠成黑缝 → 高的柱子看着悬空、底下像空的
+local floorBad = false
+for c = 0, 5 do
+	local ln = gsCombatStats_Spark(c, 15)
+	for _, ch in ipairs({ "▁", "▂", "▃", "▄", "▅", "▆", "▇" }) do
+		if ln and ln:find(ch, 1, true) then floorBad = true end
+	end
+end
+expect("叠放：基线整行没有分数块", not floorBad)
 expect("叠放：高的仍露出上半段", cellAt(gsCombatStats_Spark(cTall, 1), 5) == "▃",
 	tostring(cellAt(gsCombatStats_Spark(cTall, 1), 5)))
 -- 本场没输出的人不该在基线上铺一排点、把自己那色盖满整行
@@ -1189,8 +1220,31 @@ expect("帮助：操作 5 条",
 	gsCombatStats_HelpText("controls",5) ~= "" and gsCombatStats_HelpText("controls",6) == "")
 expect("帮助：版本行", gsCombatStats_HelpVersion():find("gsCombatStats v") == 1,
 	gsCombatStats_HelpVersion())
+-- 帮助页改成「左侧 4 子项 + 右侧正文」：一页只显示一段，字号才放得大
+expect("帮助：左侧 4 项都在、当前项是 ▼",
+	gsCombatStats_HelpTab("views"):find("▼ 视图", 1, true) == 1
+		and gsCombatStats_HelpTab("defs"):find("▶ 数据定义", 1, true) == 1,
+	tostring(gsCombatStats_HelpTab("views")) .. "|" .. tostring(gsCombatStats_HelpTab("defs")))
+expect("帮助：右侧默认显示「视图」段",
+	gsCombatStats_HelpCatHead() == "视图" and gsCombatStats_HelpRow(1):find("累计") == 1,
+	tostring(gsCombatStats_HelpCatHead()) .. "|" .. tostring(gsCombatStats_HelpRow(1)))
+expect("帮助：视图段只有 5 行（第 6 行空）",
+	gsCombatStats_HelpRow(5) ~= "" and gsCombatStats_HelpRow(6) == "")
+gsCombatStats_HelpPick("defs")
+expect("帮助：点「数据定义」后右侧换段",
+	gsCombatStats_HelpCatHead() == "数据定义"
+		and gsCombatStats_HelpTab("defs"):find("▼", 1, true) == 1
+		and gsCombatStats_HelpTab("views"):find("▶", 1, true) == 1,
+	tostring(gsCombatStats_HelpCatHead()) .. "|" .. tostring(gsCombatStats_HelpTab("defs")))
+expect("帮助：数据定义 8 行、第 9 行空",
+	gsCombatStats_HelpRow(8) ~= "" and gsCombatStats_HelpRow(9) == "")
+gsCombatStats_HelpPick("views")
+expect("帮助：子项只在帮助页可见", gsCombatStats_HelpVis() == true)
 expect("帮助：页脚留空", gsCombatStats_PanelFooter() == "")
 gsCombatStats_ToggleHelp()
+expect("帮助：离开后子项隐藏、不再出字",
+	gsCombatStats_HelpVis() == false and gsCombatStats_HelpTab("views") == ""
+		and gsCombatStats_HelpRow(1) == "")
 expect("帮助：返回原视图",
 	gsCombatStats_HelpButton() == "?" and gsCombatStats_PanelTitle() == titleBeforeHelp,
 	gsCombatStats_PanelTitle())
@@ -1219,6 +1273,18 @@ gsCombatStats_Dump()
 expect("无 GAM 提示", has("没有可读的 GAM"))
 expect("仍保持未加载", S().meta.loaded == false)
 G_fail = false
+
+------------------------------------------------------------
+-- 14) 读档后靠「无来源的周期自愈」补读，不必等下一次真实伤害
+--     以前 syncSession 写在 srcId<=0 的早退之后，这类事件（游戏里几秒一条）
+--     一次都不会触发重读，读档后按 F8 只能看到一片 0
+------------------------------------------------------------
+listeners.destroyed()
+local verReads = G_reads.ver
+heal(-1, hero2, 60, 61, 1)                -- srcId=-1：周期自愈，不记账
+expect("无来源自愈也会触发会话重读", G_reads.ver > verReads,
+	tostring(G_reads.ver) .. " vs " .. tostring(verReads))
+expect("补读后 loaded 复位为 true", S().meta.loaded == true)
 
 ------------------------------------------------------------
 -- 结果

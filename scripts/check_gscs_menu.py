@@ -11,6 +11,11 @@ EE .menu 的声明顺序就是 z 序，也决定谁先吃到鼠标。一个元�
 
 判定：一个带 action 的元素，若其 area 被后面声明的元素覆盖超过 50%，判为严重；
 有覆盖但不到 50% 只提示（正常布局里相邻元素的边角重叠是允许的）。
+
+带 `enabled "..."` 动态表达式的元素**不算遮挡者**：它在某些视图里整个不画（也就不吃点击），
+静态脚本无从判断那个条件，只能放行。帮助页左侧 4 个子项就是这么用的——它们必须排在
+队员行之后才点得动，但只在帮助页存在，表格页里不许挡住队员名。
+（`enabled` 的 Lua 表达式**不带** `lua` 关键字，原版 UI.MENU 写成 `enabled "expr"`。）
 """
 import argparse
 import io
@@ -31,7 +36,7 @@ def parse(path):
         stripped = raw.strip()
         if raw.startswith("\t") and not raw.startswith("\t\t") and stripped in TYPES:
             cur = {"type": stripped, "line": lineno, "area": None,
-                   "action": "", "actionAlt": "", "name": ""}
+                   "action": "", "actionAlt": "", "name": "", "gated": False}
             els.append(cur)
             continue
         if cur is not None and raw.startswith("\t\t"):
@@ -45,6 +50,9 @@ def parse(path):
                         pass
             elif key in ("name", "action", "actionAlt"):
                 cur[key] = rest.strip().strip('"')
+            elif key == "enabled" and rest.strip().strip('"') not in ("true", "false"):
+                # enabled 的 Lua 表达式不需要 lua 关键字（原版 UI.MENU 全是 enabled "expr"）
+                cur["gated"] = True
         elif cur is not None and raw.startswith("\t}") and stripped == "}":
             cur = None
     return lines, els
@@ -86,7 +94,7 @@ def main():
         cover, who = 0, []
         for j in range(idx + 1, len(els)):
             o = els[j]
-            if not o["area"]:
+            if not o["area"] or o["gated"]:
                 continue
             a = inter(e["area"], o["area"])
             if a:
@@ -104,7 +112,9 @@ def main():
         elif pct > 0:
             print("note    %3d%%  L%-4d %s %s" % (pct, e["line"], e["type"], e["area"]))
 
-    print("menu OK (%d elements, %d clickable, worst overlap %d%%)" % (len(els), len(actions), worst))
+    gated = [e for e in els if e["gated"]]
+    print("menu OK (%d elements, %d clickable, %d gated, worst overlap %d%%)" % (
+        len(els), len(actions), len(gated), worst))
     if problems and args.strict:
         raise SystemExit(1)
 
