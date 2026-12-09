@@ -918,7 +918,7 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 �
 | **会话结束** | 三层：① 挂 `WORLD_ACTIONBAR` 的 `onClose`（`EEex_Menu_Find` + `Get/SetItemFunction`，先收面板再调原回调）——HUD 一收就跟着收，最早；② `EEex_GameState_AddDestroyedListener` 里 `Infinity_PopMenu` 兜底；③ `EEex_GameState_AddInitializedListener` 清新会话脏栈。面板函数在 `meta.loaded == false` 时不碰任何引擎对象 |
 
 **曲线方案演变（2026-12-04 核对源码；2026-12-06 改版）**：下面这组依据对应 0.11–0.13 的
-60 柱 template 方案；0.14.0 已拆掉实例注入，改成字符分层（见 `README.md` 的曲线小节）。
+60 柱 template 方案；0.14.0 已拆掉实例注入，改成字符分层（见 `开发说明.md` 的曲线小节）。
 保留这段是为了记住当时核对过的 API 面：
 
 - `EEex_Menu_InjectTemplateInstance(menuName, templateName, instanceId, x, y, w, h)`（`EEex_Menu.lua:374`）
@@ -1240,7 +1240,7 @@ if raw > cap then clipTo(effect, cap); log(...) end
 
 **阶段 0 落地情况（2026-12-01）**：`gsCombatStats/lua/M_GSCS.lua` 已按 **A′** 接线
 （包装两个钩子，先调原函数；运行期调 `EEex_Sprite_Hook_OnLoadConcentrationCheckMode` 开闸），
-日志格式与开关见仓库 `README.md` 的「阶段 0：观察日志」；桩测在
+日志格式与开关见 `docs/开发说明.md` 的「阶段 0：观察日志」；桩测在
 `tests/stage0_smoke.lua`（Lua 5.2.4 与 LuaJIT 输出一致）。待进游戏收集样本，
 重点确认 §3.2 的「法术 effect 的 `m_sourceRes`/`m_sourceType` 是否为空」。
 
