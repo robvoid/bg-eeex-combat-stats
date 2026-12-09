@@ -1,7 +1,7 @@
 BACKUP ~gsCombatStats/backup~
 AUTHOR ~spark_gs_gs~
 
-VERSION ~v0.20.9~
+VERSION ~v0.25.0~
 
 AUTO_EVAL_STRINGS
 AUTO_TRA ~gsCombatStats/lang/%s~
@@ -27,10 +27,30 @@ INCLUDE ~gsCombatStats/components/component1_stats.tpa~
 // 组件 2：平衡性调整
 //   R1 白名单 / R2 百分比归一 / R3 数值上限 / R4 观察模式
 // 细节见 docs/EEex_伤害统计_可行性调研.md 第 3 节
+//
+// R3 的绝对上限做成安装期三选一（SUBCOMPONENT）：300 / 400 / 500。
+// 选中哪档就拷 gsnerf<值>.2da → override/gsnerf.2da，Lua 启动时读它覆盖常量；
+// 未装组件 2 时 Lua 用常量默认值（400）。
 // ---------------------------------------------------------------------------
-BEGIN @2 DESIGNATED 2
+BEGIN @1012 DESIGNATED 2
 
+SUBCOMPONENT @2
 REQUIRE_PREDICATE GAME_IS ~bg2ee eet~ @1002
 REQUIRE_PREDICATE ((FILE_EXISTS_IN_GAME ~M___EEex.lua~) OR (FILE_EXISTS_IN_GAME ~EEex_Sprite.lua~)) @1003
 
 INCLUDE ~gsCombatStats/components/component2_balance.tpa~
+COPY ~gsCombatStats/2da/gsnerf300.2da~ ~override/gsnerf.2da~
+
+BEGIN @1013 DESIGNATED 3
+
+SUBCOMPONENT @2
+
+INCLUDE ~gsCombatStats/components/component2_balance.tpa~
+COPY ~gsCombatStats/2da/gsnerf400.2da~ ~override/gsnerf.2da~
+
+BEGIN @1014 DESIGNATED 4
+
+SUBCOMPONENT @2
+
+INCLUDE ~gsCombatStats/components/component2_balance.tpa~
+COPY ~gsCombatStats/2da/gsnerf500.2da~ ~override/gsnerf.2da~

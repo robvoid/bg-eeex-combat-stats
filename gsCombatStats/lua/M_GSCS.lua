@@ -1,7 +1,7 @@
 -- gsCombatStats —— 战斗伤害统计 / 超模伤害削弱
 -- 组成：统计本体（队员 × 伤害类型、队员承伤、召唤物归属、本场 / 上一场、落盘）
 --       + 面板（F8：五视图 / 排序 / 类型下钻 / DPR 峰均 / 历史最高 / 分人曲线）
---       + 削弱判定层（默认 NERF_ENABLED=false，只判定不写回）。
+--       + 削弱层（0.23.1 起默认开启：NERF_ENABLED=true / DRYRUN=false，真的写回 effect）。
 -- 记账维度：EEex UUID（队员的 m_resref 恒为 CHARBASE，区分不了人），落盘 schema 4，见设计文档 2.3.1。
 --
 -- 目标版本：BG2EE 2.6.6.0 / 2.7.3.0（验证基线 EEex v1.3.1）
@@ -17,7 +17,7 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.20.9"
+gscs.VERSION = "0.25.0"
 
 ------------------------------------------------------------
 -- 多语言取词
@@ -63,7 +63,7 @@ function gsCombatStats_TF(key, ...)
 end
 
 -- 开关
-gscs.DEBUG_DAMAGE = false   -- 每条伤害打一行（含 tick/sid/did）；调「最高单次」的分组窗口时临时打开
+gscs.DEBUG_DAMAGE = false   -- 每条伤害打一行（含 tick/sid/did + CGameEffect 字段）
 gscs.DEBUG_TAKEN = false    -- 每条「队员承伤」打一行（承伤归类核对用）
 gscs.DEBUG_BATTLE = true    -- 战斗开始/结束各打一行
 -- 干扰场过滤：1 秒 0 伤害这类「假战斗」不覆盖上一场（单位：秒 / 队伍总输出点数）。
@@ -923,34 +923,100 @@ end
 -- 这一段只回答「该不该改、改成什么」，不碰 effect。调用点在
 -- onDamageStart；NERF_ENABLED=false 时连判定都不会被调用。
 -- 规则见 docs/EEex_伤害统计_可行性调研.md §3.1（R1–R4）。
+-- 范围（2026-12-09 修正）：来源是队员本人或其召唤物、目标是队伍以外——
+-- 压的是队伍打出去的超模伤害，不是敌人打过来的。
+-- R3 不再区分「有没有 resref」（0.24.0）：EFF 里的伤害引擎不给 resref，
+-- 按来源/目标判范围就够了。
+-- R1 除了按 resref 放行（gsdmg_ok.2da 的名字列），0.25.0 起还能按
+-- 「伤害类型 + 固定值 + 骰数 + 骰面」放行（签名列）——EFF 伤害没有名字，只能这样认。
 --
 -- 事件里零分配：全标量入参 + 多返回值，不建表、不拼串。
 ------------------------------------------------------------
-gscs.NERF_ENABLED   = false   -- 总开关；关掉时判定函数根本不会跑
-gscs.NERF_DRYRUN    = true    -- R4 观察模式：只记录「会削成什么」，不改 effect
-gscs.NERF_ABS_CAP   = 200     -- R3 绝对值上限
-gscs.NERF_HP_FACTOR = 3       -- R3 相对上限：3 × 目标最大 HP
+gscs.NERF_ENABLED   = true    -- 总开关；关掉时判定函数根本不会跑
+gscs.NERF_DRYRUN    = false   -- R4 观察模式：true 只记录「会削成什么」，不改 effect
+gscs.NERF_ABS_CAP   = 400     -- R3 上限；装了组件 2 时由 override/gsnerf.2da 覆盖（安装期选 300/400/500）
 gscs.NERF_PCT_COEF  = 1       -- R2 归一系数：15% → 15×coef 点
-gscs.NERF_DEBUG     = false   -- 每次「会改」打一行 NERF 日志（观察期用）
+gscs.NERF_SETVAL_DAMAGE = 200 -- R2 mode 1（Set to Value，处决/设血/当回血）→ 固定这么多点伤害
+gscs.NERF_DEBUG     = true    -- 每次「会改」打一行 NERF 日志（每局前 50 条，进 gsCombatStats.log）
 
 local NERF_NOOP, NERF_OBSERVE, NERF_APPLY = 0, 1, 2
 gscs.NERF_NOOP, gscs.NERF_OBSERVE, gscs.NERF_APPLY = NERF_NOOP, NERF_OBSERVE, NERF_APPLY
 
-local nerfCounters = { seen = 0, would = 0, applied = 0, allow = 0, weapon = 0, pct = 0, cap = 0 }
+local nerfCounters = { seen = 0, would = 0, applied = 0, allow = 0, sig = 0, weapon = 0,
+	pct = 0, setval = 0, cap = 0 }
 gscs.nerfCounters = nerfCounters
 
 local allowList = {}
 gscs.allowList = allowList
+-- 签名规则表：数组，每项 { t=DTYPE, a=AMOUNT, n=NDICE, d=DSIZE }，nil = 通配。
+-- 不放 local 里（主 chunk 的 local 名额已满 200），统一从 gscs.allowSig 读。
+gscs.allowSig = {}
 
--- 2DA → set（键 = 8 字符大写 resref）。只认「行首数字 + 值」，
--- 所以 `2DA V1.0`、默认值行、`RESREF` 列头都会被自然跳过。
-function gsCombatStats_NerfParseAllow(text)
+-- 适用范围：**来源**属于队伍一方（队员本人 / 队员的召唤物），且目标不属于队伍一方。
+-- 方向很关键：组件 2 的目的是压超模 mod 的「输出」，所以要判攻击者；
+-- 早先判的是「目标是队员」，那等于只削敌人打过来的伤害（只会变成防秒人）。
+local function nerfPartySide(sprite)
+	if not sprite then return false end
+	if slotOf(sprite) >= 0 then return true end
+	local owner = summonOwnerSprite(sprite)
+	if not owner then return false end
+	return slotOf(owner) >= 0
+end
+
+function gsCombatStats_NerfInScope(sourceSprite, targetSprite)
+	return nerfPartySide(sourceSprite) and not nerfPartySide(targetSprite)
+end
+
+-- 白名单表（gsdmg_ok.2da）一行 = 一条放行规则，两种写法：
+--   ① 名字规则：RESREF 填 resref（其余列写 * 或留空）→ 这个来源打出的伤害不削；
+--   ② 签名规则：RESREF 写 *，DTYPE/AMOUNT/NDICE/DSIZE 至少填一项 →
+--      按「伤害类型 + 固定值 + 骰数 + 骰面」放行。SPL 把伤害放进外部 EFF 时引擎不给
+--      resref（阳炎爆对不死的 1000 点来自 UNDDEATH.EFF，`srcRes=[]`），名字规则认不出来，
+--      只能靠签名（0.25.0）。没填的列写 * = 通配。
+-- 只认「行首数字 + 单元格」的行，所以 `2DA V1.0`、默认值行、列头都会被自然跳过。
+-- （helper 写成全局：主 chunk 的 local 名额已经用满 200，加 local 会直接编译不过。）
+function gsCombatStats_NerfCellNum(v)
+	if type(v) ~= "string" then return nil end
+	v = v:gsub("^%s+", ""):gsub("%s+$", "")
+	if v == "" or v == "*" or v == "-1" then return nil end
+	local n = tonumber(v)
+	if not n or n < 0 then return nil end
+	return math.floor(n)
+end
+
+-- 一行拆好的单元格 → 写进 set（名字规则）或 sig（签名规则）。
+-- 名字规则优先：两个都写了就只当名字规则用。
+function gsCombatStats_NerfAddRow(set, sig, c1, c2, c3, c4, c5)
+	set = set or {}
+	sig = sig or {}
+	local name = ""
+	if type(c1) == "string" then
+		name = c1:gsub("^%s+", ""):gsub("%s+$", "")
+	end
+	if name ~= "" and name ~= "*" and name ~= "-1" then
+		set[name:sub(1, 8):upper()] = true
+		return set, sig
+	end
+	local t = gsCombatStats_NerfCellNum(c2)
+	local a = gsCombatStats_NerfCellNum(c3)
+	local n = gsCombatStats_NerfCellNum(c4)
+	local d = gsCombatStats_NerfCellNum(c5)
+	-- 四项全空的行（只有 * 或空单元格）不算签名规则，否则等于「全都放行」
+	if t or a or n or d then
+		sig[#sig + 1] = { t = t, a = a, n = n, d = d }
+	end
+	return set, sig
+end
+
+function gsCombatStats_NerfParseAllow(text, sig)
 	local set = {}
 	if type(text) ~= "string" then return set end
 	for line in text:gmatch("[^\r\n]+") do
-		local val = line:match("^%s*%d+%s+(%S+)")
-		if val and val ~= "*" and val ~= "-1" then
-			set[val:sub(1, 8):upper()] = true
+		local rest = line:match("^%s*%d+%s+(.*)$")
+		if rest then
+			local c = {}
+			for cell in rest:gmatch("%S+") do c[#c + 1] = cell end
+			gsCombatStats_NerfAddRow(set, sig, c[1], c[2], c[3], c[4], c[5])
 		end
 	end
 	return set
@@ -959,27 +1025,29 @@ end
 -- 优先用 EEex 的资源 API 读 2DA（不依赖 io、走引擎的 override 优先级）；
 -- 读不到再退回文本解析。空表只会让更多伤害进入削弱，不会让 mod 崩。
 -- 注意：2DA 文件名必须 ≤8 字符（resref），所以叫 gsdmg_ok 而不是 gsdmg_allow。
-local function nerfAllowFrom2DA()
+local function nerfAllowFrom2DA(sig)
 	if type(EEex_Resource_Load2DA) ~= "function" then return nil end
 	local ok, arr = pcall(EEex_Resource_Load2DA, "GSDMG_OK")
 	if not ok or not arr then return nil end
 	local okDim, _, sizeY = pcall(function() return arr:getDimensions() end)
 	if not okDim or type(sizeY) ~= "number" or sizeY <= 0 then return nil end
+	-- 5 列：RESREF / DTYPE / AMOUNT / NDICE / DSIZE。列超出范围时 EEex 返回默认值，
+	-- 老的单列写法照样能读（后四列都当空）。
 	local list = {}
 	for y = 0, sizeY - 1 do
-		local okCell, v = pcall(function() return arr:getAtPoint(0, y) end)
-		if okCell and type(v) == "string" then
-			v = v:gsub("^%s+", ""):gsub("%s+$", "")
-			if v ~= "" and v ~= "*" and v ~= "-1" then
-				list[v:sub(1, 8):upper()] = true
-			end
+		local c = {}
+		for x = 0, 4 do
+			local okCell, v = pcall(function() return arr:getAtPoint(x, y) end)
+			if okCell and type(v) == "string" then c[x + 1] = v end
 		end
+		gsCombatStats_NerfAddRow(list, sig, c[1], c[2], c[3], c[4], c[5])
 	end
 	return list
 end
 
 function gsCombatStats_NerfLoadAllow()
-	local list = nerfAllowFrom2DA()
+	local sig = {}
+	local list = nerfAllowFrom2DA(sig)
 	local via = "eeex"
 	if not list then
 		list = {}
@@ -992,7 +1060,7 @@ function gsCombatStats_NerfLoadAllow()
 					local okRead, text = pcall(f.read, f, "*a")
 					pcall(f.close, f)
 					if okRead and type(text) == "string" and #text > 0 then
-						list = gsCombatStats_NerfParseAllow(text)
+						list = gsCombatStats_NerfParseAllow(text, sig)
 						via = "io"
 						break
 					end
@@ -1002,31 +1070,84 @@ function gsCombatStats_NerfLoadAllow()
 	end
 	allowList = list
 	gscs.allowList = list
+	gscs.allowSig = sig
 	gscs.allowVia = via
 	return list
 end
 
--- 读目标最大 HP：字段访问失败会抛错，所以用 pcall + 具名函数（不建闭包）
-local function nerfHpDerived(s) return s.m_derivedStats.m_nMaxHitPoints end
-local function nerfHpBase(s) return s.m_baseStats.m_maxHitPointsBase end
+-- R3 上限：组件 2 安装时选的档（300/400/500）落到 override/gsnerf.2da，
+-- 这里读一次覆盖常量。读不到就保留代码里的默认值（常量默认 400）。
+-- 2DA 形状：默认值行 + `CAP` 列头 + 数据行 `0   400`，所以只认「索引 + 值」那种行。
+function gsCombatStats_NerfParseCap(text)
+	if type(text) ~= "string" then return nil end
+	for line in text:gmatch("[^\r\n]+") do
+		local v = line:match("^%s*%d+%s+(%d+)%s*$")
+		if v then
+			local n = tonumber(v)
+			if n and n > 0 then return n end
+		end
+	end
+	return nil
+end
 
-local function nerfMaxHp(sprite)
-	if not sprite then return 0 end
-	local ok, v = pcall(nerfHpDerived, sprite)
-	if ok and type(v) == "number" and v > 0 then return v end
-	ok, v = pcall(nerfHpBase, sprite)
-	if ok and type(v) == "number" and v > 0 then return v end
-	return 0
+local function nerfCapFrom2DA()
+	if type(EEex_Resource_Load2DA) ~= "function" then return nil end
+	local ok, arr = pcall(EEex_Resource_Load2DA, "GSNERF")
+	if not ok or not arr then return nil end
+	local okCell, v = pcall(function() return arr:getAtPoint(0, 0) end)
+	if not okCell then return nil end
+	local n = tonumber(v)
+	if n and n > 0 then return n end
+	return nil
+end
+
+function gsCombatStats_NerfLoadCap()
+	local n = nerfCapFrom2DA()
+	local via = "eeex"
+	if not n then
+		via = "default"
+		if type(io) == "table" and type(io.open) == "function" then
+			local paths = { "override/gsnerf.2da", "gsnerf.2da" }
+			for i = 1, 2 do
+				local ok, f = pcall(io.open, paths[i], "r")
+				if ok and f then
+					local okRead, text = pcall(f.read, f, "*a")
+					pcall(f.close, f)
+					local parsed = okRead and gsCombatStats_NerfParseCap(text) or nil
+					if parsed then n = parsed; via = "io"; break end
+				end
+			end
+		end
+	end
+	gscs.nerfCapVia = via
+	if n then gscs.NERF_ABS_CAP = n end
+	return n
+end
+
+-- 签名规则匹配：四个字段各自 nil = 通配。入参全是标量，规则数一般只有几条。
+-- 全局函数：classify 里要调，主 chunk 的 local 名额已经用满。
+function gsCombatStats_NerfSigHit(sig, typeBits, amt, nd, ds)
+	for i = 1, #sig do
+		local r = sig[i]
+		if (r.t == nil or r.t == typeBits) and (r.a == nil or r.a == amt)
+			and (r.n == nil or r.n == nd) and (r.d == nil or r.d == ds) then
+			return true
+		end
+	end
+	return false
 end
 
 -- 返回 act, flags, amt, nd, why, cap, raw
 --   act: NERF_NOOP / NERF_OBSERVE（值仅供日志）/ NERF_APPLY（写回 effect）
 --   flags/amt/nd: act > 0 时是判定后的完整值（含未改动的字段）
---   why: outside / allow / weapon / ok / pct / cap / pct+cap
+--   why: outside / allow / sig / weapon / ok / pct / setval / cap / pct+cap / setval+cap
 --   cap: 本次使用的上限（0 = 没参与）
 --   raw: 入口定义值（numDice × diceSize + amount，夹之前）
+--   slotNum: effect.m_slotNum；-1 = CGameSprite::Damage 现场拼的基础武器伤害（豁免）
+--   altRes: m_res/m_res2/m_res3 里找到的第一个非空 resref（白名单补充匹配）
+--   sig: 签名规则表（nil = 用 install 时读到的 gsdmg_ok 签名规则）
 function gsCombatStats_NerfClassify(mode, typeBits, amt, nd, ds, srcRes, srcType,
-                                    targetMaxHp, inScope, allow, dryRun)
+                                    slotNum, inScope, allow, dryRun, altRes, sig)
 	mode     = mode or 0
 	typeBits = typeBits or 0
 	amt      = amt or 0
@@ -1051,60 +1172,95 @@ function gsCombatStats_NerfClassify(mode, typeBits, amt, nd, ds, srcRes, srcType
 			return NERF_NOOP, 0, 0, 0, "allow", 0, 0
 		end
 	end
+	-- EFF 带进来的伤害常常没有 m_sourceRes，但可能把来源留在 m_res/m_res2/m_res3；
+	-- 白名单也按这几个值再查一次（0.24.1）
+	local alt = altRes
+	if alt and alt ~= "" and list then
+		if list[alt] then
+			nerfCounters.allow = nerfCounters.allow + 1
+			return NERF_NOOP, 0, 0, 0, "allow", 0, 0
+		end
+		local up = alt:sub(1, 8):upper()
+		if up ~= alt and list[up] then
+			nerfCounters.allow = nerfCounters.allow + 1
+			return NERF_NOOP, 0, 0, 0, "allow", 0, 0
+		end
+	end
 
 	local rawBefore  = amt + nd * ds
 	local fromEffect = (res ~= nil and res ~= "") or (srcType or 0) ~= 0
+
+	-- 基础武器伤害（含背刺）豁免。判据来自 2026-12-10 的实测对比：
+	--   游戏里 `CGameSprite::Damage` 是现场拼一个 effect，不挂任何物品槽 → `m_slotNum = -1`；
+	--   而 EFF/ITM 带进来的效果会继承来源槽位（`UNDDEATH.EFF` 的 `Source item slot`
+	--   是 SLOT_AMULET = 0，实测 `slotNum=0`）。所以「无 resref + 无骰子 + slotNum<0」
+	--   就是基础武器伤害的签名，只豁免这种——背刺再大也不削。
+	if (not fromEffect) and (slotNum or -1) < 0 and nd == 0 and ds == 0 then
+		return NERF_NOOP, typeBits * 65536 + mode, amt, nd, "weapon", 0, rawBefore
+	end
+
+	-- R1b 伤害签名白名单（0.25.0）：名字查不到（EFF 伤害没有 resref）时按
+	-- 「类型 + 固定值 + 骰数 + 骰面」认。放在武器豁免之后，背刺的 why 仍然是 weapon。
+	local sl = sig or gscs.allowSig
+	if sl and #sl > 0 and gsCombatStats_NerfSigHit(sl, typeBits, amt, nd, ds) then
+		nerfCounters.sig = nerfCounters.sig + 1
+		return NERF_NOOP, 0, 0, 0, "sig", 0, 0
+	end
+
 	local newFlags   = typeBits * 65536 + mode
 	local newAmt     = amt
 	local newNd      = nd
 	local changed    = false
-	local why        = fromEffect and "ok" or "weapon"
+	local why        = "ok"
 
 	nerfCounters.seen = nerfCounters.seen + 1
 
-	-- R2 百分比归一：清模式位，数值从「百分比」变成「点数」
+	-- R2 百分比 / 设值归一：清掉模式位，数值改成「点」
+	--   mode 2/3（设为最大 HP 的 X% / 扣当前 HP 的 X%）：原数值就是百分比 → 直接当点数
+	--   mode 1（Set to Value：把 HP 设成 X）：处决（设 1）、设血、当回血用的都走这里，
+	--   不换算原值（1 点伤害等于没削、100 点伤害又可能误伤回血），统一成一次固定伤害
 	if mode >= 1 and mode <= 3 then
-		local coef = gscs.NERF_PCT_COEF or 1
-		local flat = amt
-		if coef ~= 1 then flat = math.floor(amt * coef + 0.5) end
-		if flat < 0 then flat = 0 end
+		local flat
+		if mode == 1 then
+			flat = gscs.NERF_SETVAL_DAMAGE or 200
+			newNd = 0
+			why = "setval"
+			nerfCounters.setval = nerfCounters.setval + 1
+		else
+			local coef = gscs.NERF_PCT_COEF or 1
+			flat = amt
+			if coef ~= 1 then flat = math.floor(amt * coef + 0.5) end
+			if flat < 0 then flat = 0 end
+			why = "pct"
+			nerfCounters.pct = nerfCounters.pct + 1
+		end
 		newFlags = typeBits * 65536
 		newAmt   = flat
 		changed  = true
-		why      = "pct"
-		nerfCounters.pct = nerfCounters.pct + 1
 	end
 
-	-- R3 数值上限：只约束「来自 effect」的伤害；基础武器伤害（含背刺）
-	-- 没有 sourceRes / sourceType，跳过（§3.2）。
-	local cap = 0
-	if fromEffect then
-		local absCap = gscs.NERF_ABS_CAP or 0
-		local hpCap  = 0
-		if targetMaxHp and targetMaxHp > 0 then
-			hpCap = (gscs.NERF_HP_FACTOR or 0) * targetMaxHp
-		end
-		if absCap > 0 and (hpCap <= 0 or absCap < hpCap) then
-			cap = absCap
-		else
-			cap = hpCap
-		end
-
-		if cap > 0 then
-			local raw = newAmt + newNd * ds
-			if raw > cap then
-				-- 先缩骰数，再夹数值（(cap-数值) 可能为负，要夹到 0）
-				if ds > 0 then
-					local room = cap - newAmt
-					if room < 0 then room = 0 end
-					local maxNd = math.floor(room / ds)
-					if maxNd < newNd then newNd = maxNd end
-				end
-				if newAmt > cap then newAmt = cap end
-				changed = true
-				why = (why == "pct") and "pct+cap" or "cap"
-				nerfCounters.cap = nerfCounters.cap + 1
+	-- R3 数值上限：**不再要求「来自 effect」**（0.24.0）。
+	-- 原因：很多 SPL 的伤害在外部 EFF 里（`177 → XxxEFF`），引擎应用时不给
+	-- srcRes/srcType，比如阳炎爆对不死的 1000 点（UNDDEATH.EFF）。按「来自 effect」
+	-- 过滤会把这类超模伤害整条放过。现在只要进了范围（队伍打出、目标非队伍）就夹。
+	-- 代价：基础武器伤害（含背刺）也进 cap，500 以上的暴击会被削到 500。
+	-- 上限就是安装期选的绝对值（300/400/500）。
+	local cap = gscs.NERF_ABS_CAP or 0
+	if cap > 0 then
+		local raw = newAmt + newNd * ds
+		if raw > cap then
+			-- 先缩骰数，再夹数值（(cap-数值) 可能为负，要夹到 0）
+			if ds > 0 then
+				local room = cap - newAmt
+				if room < 0 then room = 0 end
+				local maxNd = math.floor(room / ds)
+				if maxNd < newNd then newNd = maxNd end
 			end
+			if newAmt > cap then newAmt = cap end
+			changed = true
+			why = (why == "pct") and "pct+cap"
+				or ((why == "setval") and "setval+cap" or "cap")
+			nerfCounters.cap = nerfCounters.cap + 1
 		end
 	end
 
@@ -1132,6 +1288,46 @@ local function resOf(effect)
 	return res or ""
 end
 
+-- 任意 CResRef 字段（m_res / m_res2 / m_res3）。EFF 带进来的伤害常常没有
+-- m_sourceRes，但可能把来源塞在这几个字段里；白名单也按它们匹配。
+local function resFieldOf(effect, key)
+	local r = effect[key]
+	if not r then return "" end
+	local ok, s = pcall(function() return r:get() end)
+	if ok and type(s) == "string" then return s end
+	return ""
+end
+
+-- DEBUG_DAMAGE 用：把 CGameEffect 里「来源相关」的字段掏出来（字段表见 EEex.md 的 CGameEffect）。
+-- 目的：区分「基础武器伤害」和「EFF 里的定义伤害」——前者是 CGameSprite::Damage 现搭的 effect，
+-- 只写 amount/type/sourceId 一类；后者会带着源头（school / secondaryType / sourceFlags / res2 …）。
+local DIAG_FIELDS = {
+	"m_sourceFlags", "m_slotNum", "m_school", "m_secondaryType", "m_projectileType",
+	"m_savingThrow", "m_casterLevel", "m_minLevel", "m_maxLevel",
+	"m_effectAmount2", "m_effectAmount3", "m_effectAmount4", "m_effectAmount5",
+	"m_targetType", "m_spellLevel", "m_special", "m_flags",
+}
+
+local function diagFields(effect)
+	local out = {}
+	for i = 1, #DIAG_FIELDS do
+		local k = DIAG_FIELDS[i]
+		local ok, v = pcall(function() return effect[k] end)
+		if ok and type(v) == "number" then
+			out[#out + 1] = k:sub(3) .. "=" .. string.format("%d", v)
+		else
+			out[#out + 1] = k:sub(3) .. "=?"
+		end
+	end
+	local ok2, r2 = pcall(function() return effect.m_res:get() end)
+	out[#out + 1] = "res=" .. ((ok2 and type(r2) == "string") and r2 or "")
+	local ok5, r5 = pcall(function() return effect.m_res2:get() end)
+	out[#out + 1] = "res2=" .. ((ok5 and type(r5) == "string") and r5 or "")
+	local ok3, r3 = pcall(function() return effect.m_res3:get() end)
+	out[#out + 1] = "res3=" .. ((ok3 and type(r3) == "string") and r3 or "")
+	return table.concat(out, " ")
+end
+
 local function onDamageStart(effect, sourceSprite, targetSprite)
 	local hp = targetSprite and targetSprite.m_baseStats.m_hitPoints or 0
 
@@ -1143,14 +1339,27 @@ local function onDamageStart(effect, sourceSprite, targetSprite)
 	local amt      = effect.m_effectAmount or 0
 	local res      = resOf(effect)
 	local srcType  = effect.m_sourceType or 0
+	local slotNum  = effect.m_slotNum or -1
 
-	-- 阶段 2（默认关闭）：打开 NERF_ENABLED 才进判定，否则完全跳过
+	-- 白名单补充匹配：EFF 伤害没有 m_sourceRes 时，来源可能留在 m_res/m_res2/m_res3
+	local altRes = ""
+	if gscs.NERF_ENABLED then
+		altRes = resFieldOf(effect, "m_res")
+		if altRes == "" then altRes = resFieldOf(effect, "m_res2") end
+		if altRes == "" then altRes = resFieldOf(effect, "m_res3") end
+	end
+
+	-- 只在调试时掏这些字段（每事件一次，正常关闭）
+	local diag = nil
+	if gscs.DEBUG_DAMAGE then diag = diagFields(effect) end
+
+	-- 削弱层：NERF_ENABLED 关掉时完全跳过（0.23.1 起默认开启 = 真削）
 	local nerfAct, nerfWhy, nerfAmt = NERF_NOOP, nil, nil
 	if gscs.NERF_ENABLED then
 		local nFlags, nAmt, nNd, nCap
 		nerfAct, nFlags, nAmt, nNd, nerfWhy, nCap =
 			gsCombatStats_NerfClassify(mode, typeBits, amt, nd, ds, res, srcType,
-				nerfMaxHp(targetSprite), slotOf(targetSprite) >= 0, nil, nil)
+				slotNum, gsCombatStats_NerfInScope(sourceSprite, targetSprite), nil, nil, altRes)
 		if nerfAct == NERF_APPLY then
 			effect.m_dWFlags      = nFlags
 			effect.m_effectAmount = nAmt
@@ -1160,7 +1369,8 @@ local function onDamageStart(effect, sourceSprite, targetSprite)
 			nerfAmt = nAmt
 		end
 		if nerfAct ~= NERF_NOOP and gscs.NERF_DEBUG and nerfCounters.would <= 50 then
-			print(string.format("[gscs] NERF %s mode=%d amt=%d->%d nd=%d->%d cap=%d res=[%s]",
+			-- 走 note()：同一行也落到 gsCombatStats.log，便于「真削」后核对削到了什么
+			note(string.format("[gscs] NERF %s mode=%d amt=%d->%d nd=%d->%d cap=%d res=[%s]",
 				nerfWhy, mode, amt, nAmt, nd, nNd, nCap, res))
 		end
 	end
@@ -1182,6 +1392,7 @@ local function onDamageStart(effect, sourceSprite, targetSprite)
 		srcSlot  = slotOf(sourceSprite),
 		dstSlot  = slotOf(targetSprite),
 		depth    = #stack + 1,
+		diag     = diag,
 	})
 end
 
@@ -1316,7 +1527,8 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 			rec.mode, rec.typeBits, nameOf(rec.typeBits), rec.srcType, rec.res,
 			rec.fromEff, rec.amtIn, rec.nd, rec.ds, rec.amtIn + rec.nd * rec.ds,
 			effect.m_effectAmount or 0, rec.hp, hpNow, taken, rec.srcSlot, rec.dstSlot, rec.depth,
-			rec.nerf and (" nerf=" .. rec.nerf .. "(" .. tostring(rec.nerfAmt) .. ")") or ""))
+			(rec.nerf and (" nerf=" .. rec.nerf .. "(" .. tostring(rec.nerfAmt) .. ")") or "")
+				.. (rec.diag and (" " .. rec.diag) or "")))
 	end
 
 	if gscs.DEBUG_TAKEN and rec.dstSlot >= 0 then
@@ -3197,9 +3409,16 @@ local function install()
 	local allowCount = 0
 	for _ in pairs(allow) do allowCount = allowCount + 1 end
 	gscs.allowCount = allowCount
-	note("[gscs] 削弱白名单 " .. allowCount .. " 条（来源=" .. tostring(gscs.allowVia)
+	local sigCount = #(gscs.allowSig or {})
+	gscs.sigCount = sigCount
+	-- R3 上限：组件 2 安装时选的 300/400/500（gsnerf.2da），读不到用常量默认值
+	gsCombatStats_NerfLoadCap()
+	note("[gscs] 削弱白名单 " .. allowCount .. " 条 + 伤害签名 " .. sigCount
+		.. " 条（来源=" .. tostring(gscs.allowVia)
 		.. "）；NERF_ENABLED=" .. tostring(gscs.NERF_ENABLED)
-		.. " DRYRUN=" .. tostring(gscs.NERF_DRYRUN))
+		.. " DRYRUN=" .. tostring(gscs.NERF_DRYRUN)
+		.. " 上限=" .. tostring(gscs.NERF_ABS_CAP)
+		.. "（来源=" .. tostring(gscs.nerfCapVia) .. "）")
 
 	local origStart = EEex_Sprite_Hook_OnDamageEffectStartingCalculations
 	local origDone  = EEex_Sprite_Hook_OnDamageEffectDone

@@ -51,6 +51,7 @@ assert(gateArg == "EEex-LuaFunction=gsCombatStats_CheckConcentration",
 assert(origCalls.start == 0 and origCalls.done == 0, "安装阶段不应调用原钩子")
 
 gs.DEBUG_DAMAGE = true   -- 阶段 1 起默认关闭，这里打开以验证日志字段
+gs.NERF_ENABLED = false  -- 削弱层 0.23.1 起默认开启；这里要原始数值（削弱另有 stage2）
 
 ------------------------------------------------------------
 -- 假对象

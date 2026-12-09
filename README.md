@@ -2,8 +2,8 @@
 
 《博德之门 II：增强版》/ EET 的 EEex 插件：**战斗伤害统计** + **超模伤害平衡**。
 
-> 当前状态：**0.20.9**——统计本体 + 面板（F8，五视图 + 帮助页 / 排序 / 类型下钻 / DPR 峰均 /
-> 历史最高 / 最高单次 / 分人曲线「单幅 16 行 + 图例点选」）+ **中英双语** + Part 2 削弱判定层（默认关闭）。两个组件安装流程可用；`M_GSCS.lua` 已接上
+> 当前状态：**0.25.0**——统计本体 + 面板（F8，五视图 + 帮助页 / 排序 / 类型下钻 / DPR 峰均 /
+> 历史最高 / 最高单次 / 分人曲线「单幅 16 行 + 图例点选」）+ **中英双语** + Part 2 削弱（0.23.1 起默认开启）。两个组件安装流程可用；`M_GSCS.lua` 已接上
 > `CGameEffectDamage::ApplyEffect()` 的入口/出口两个 Lua 钩子，按 **15 类**（13 类 + `pure` + `other`）
 > 统计队员 / 队员召唤物的实际伤害，另外统计**队员承伤**（只分物理 / 非物理两桶）与
 > **召唤物承伤**（不分类型，单个总数，归到主人名下），
@@ -11,15 +11,16 @@
 > 治疗另自装 `CGameEffectHeal::ApplyEffect` 的汇编钩子，**0.8.2 起默认入账**
 > （`srcId <= 0` 的再生类周期自愈不计）。
 > **不改任何伤害数值**；面板已可用（**F8**）：排序、类型下钻、**DPR 峰值/平均**、**最高单次**、DPR 曲线。
-> Part 2 的**削弱判定层**已实现（0.11.0）：白名单 / 百分比归一 / 数值上限的
-> 「该不该改、改成什么」都能算，但 `NERF_ENABLED` 默认 `false`，装上去也不会动数值。
+> Part 2 的**削弱层**已实现（0.11.0 判定层 → 0.23.1 默认真削）：白名单 / 百分比归一 / 数值上限
+> 都会写回 effect；范围是「队员本人或其召唤物打出去、目标不是队伍一方」——削队伍的输出，不是挨打。
+> 想只观察不改数值：`gscs.NERF_DRYRUN = true`。
 
 ## 组件
 
 | # | 组件 | 内容 |
 |---|---|---|
 | 1 | 战斗伤害统计 | 1a 队伍累计（按伤害类型分类，召唤物单列，落盘到存档）；1b 本场 / 上一场（纯内存） |
-| 2 | 平衡性调整 | 百分比伤害归一、超量伤害上限、资源名白名单（判定层已实现，`NERF_ENABLED` 默认关闭） |
+| 2 | 平衡性调整 | 百分比伤害归一、设值类（处决/设血）转固定伤害、超量伤害上限（安装时选 300/400/500）、白名单（资源名 + 伤害签名）；只削队伍打出的伤害（0.23.1 起默认开启） |
 
 ## 依赖
 
@@ -50,7 +51,9 @@ gsCombatStats/
 │   ├── M_GSCSZH.lua     生成物（zh_CN，勿手改）
 │   └── M_GSCSEN.lua     生成物（en_US，勿手改）
 ├── menu/gscsui.menu     统计面板（EEex 自定义 UI，运行期 EEex_Menu_LoadFile 注册）
-└── 2da/gsdmg_ok.2da     削弱白名单（名字 ≤8 字符，走 resref）
+└── 2da/
+    ├── gsdmg_ok.2da      削弱白名单（resref 名字列 + 伤害签名列）
+    └── gsnerf300/400/500.2da   R3 绝对上限的三档（安装时选一档 → override/gsnerf.2da）
 tests/
 ├── stage0_smoke.lua     阶段 0 日志桩测
 ├── stage1_smoke.lua     阶段 1 统计 / 战斗边界 / 落盘 / 面板桩测
@@ -413,6 +416,58 @@ K/M/B 下**固定保留 2 位小数**（不省末尾 0：`10.00K`、`30.10K`）�
   ③ **F9 快照瘦身**：队伍身份从 6 行 `pidx/cidx/resref/tag/name/uuid` 收到 `pidx + tag + 名字`；
   「本场 / 上一场」只打输出明细，最高单次与承伤明细只在「累计」段打。
   桩测：`13` 段的身份断言按新格式改，新增 `15` 段锁死「0 回血不写 HL / 有回血照常写 / 不再有 HL-IN」。
+- **0.21.0**：组件 2 方向修正（用户：「我想削的是队员打出去的伤害，为了限制一些超模 mod」）。
+  ① 范围从「**目标**是队员」改成「**来源**是队员本人或其召唤物、且目标不是队伍一方」
+  （`gsCombatStats_NerfInScope`）——原来打开 `NERF_ENABLED` 只会削敌人打过来的伤害，方向是反的；
+  ② R2 的 mode 1（Set to Value：处决设 1、设血、也常被当回血用）不再按原值换算，
+  统一成 `NERF_SETVAL_DAMAGE`（200）点伤害、骰数归零；mode 2/3 保持「百分比 → 点数」；
+  ③ 桩测新增来源/目标范围与 mode 1 的断言（63 → 84 checks），接线测试改成「队员打敌人」，
+  并加一条「敌人来源不动」防止方向再退回去。
+- **0.22.0**：R3 绝对上限改成安装期三选一（用户：「先改一个伤害CAP值，是可以在安装时选择的，
+  给3个档吧，300 400 500」）。① 组件 2 变成 `SUBCOMPONENT` 组，三个子组件各拷
+  `gsnerf300/400/500.2da` → `override/gsnerf.2da`；② `install()` 用「EEex 2DA API → io 文本 →
+  常量默认值」读它覆盖 `NERF_ABS_CAP`（常量默认改为 400），启动日志多打 `上限=…（来源=eeex/io/default）`；
+  ③ 换档重装组件 2 即可，也可以直接手改 `override/gsnerf.2da`。桩测新增 11 条（2DA 解析 / API / io / 都缺），
+  84 → 95 checks。
+- **0.23.0**：R3 去掉「3×目标最大 HP」的相对上限（用户：「如果直接用 abs_cap，不去取敌人的 hp，
+  对于性能提升有多大？」）。实测收益接近零——Lua 5.2 下 `pcall` + 两级字段是 62–207 ns，
+  EEex 的 C `__index` 估 0.3–1 µs/事件；而相对上限本来只对最大 HP 低于 100~167 的目标生效，
+  打 boss 时绝对值更小。现在 `cap = NERF_ABS_CAP`（300/400/500 三档），删除 `NERF_HP_FACTOR`，
+  `gsCombatStats_NerfClassify` 不再收 `targetMaxHp`；代价只是打小怪时的过量伤害数字变大。
+  桩测 R3 断言改成「上限与目标 HP 无关」，加上「低上限时 mode 1 走 setval+cap」。
+- **0.23.1**：默认打开削弱（用户实测 `BLUN34.ITM` 的「10% 当前 HP」词缀，日志显示
+  `NERF_ENABLED=false` 所以 cap 从未参与）。① `NERF_ENABLED=true` + `NERF_DRYRUN=false`：
+  装上即真削，范围仍是「队伍打出去、目标非队伍一方」；② `NERF_DEBUG=true`，且 `NERF` 那行
+  从 `print` 改成 `note`，现在会落进 `gsCombatStats.log`（每局前 50 条）；
+  ③ stage0/stage1 桩测显式把 `NERF_ENABLED` 关掉（要原始数值），stage2 加「关掉开关完全不碰 effect」；
+  ④ 注意口径：`mode 3`（百分比扣血，如 10%）按 R2 是 **1:1 折成点数**（10% → 10 点），
+  不走 cap——cap 只约束本来就是点数的 effect。
+- **0.24.0**：R3 的豁免判据改成「基础武器伤害签名」（用户实测破晓者的阳炎爆对不死仍打 1000+，
+  但要求背刺多大都不削）。① 先用 `DEBUG_DAMAGE` 打出 `CGameEffect` 的完整字段，对比
+  两条背刺（`taken=107/121`）与一条阳炎爆（`taken=1046`）：背刺是 `dtype=16(piercing)` /
+  `dice=0x0` / **`slotNum=-1`** / 其余字段全 0；阳炎爆是 `dtype=64(magic)` / `dice=14x6` /
+  **`slotNum=0`**（继承 `UNDDEATH.EFF` 的 `Source item slot = SLOT_AMULET`）。② 判据定为
+  「无 `resref`/`srcType` + 无骰子 + `m_slotNum < 0`」→ 只豁免 `CGameSprite::Damage`
+  现场拼的基础武器伤害，其余（含 EFF 里没有 resref 的固定/带骰伤害）一律进 cap。
+  ③ `gsCombatStats_NerfClassify` 多收一个 `slotNum` 参数；桩测补「背刺签名豁免 / 无 resref 有骰照削 /
+  slotNum=0 照削 / 有 resref 照削」，99 → 105 checks。`DEBUG_DAMAGE` 已关回 `false`。
+- **0.24.1**：白名单扩到「`m_sourceRes` 或 `m_res`/`m_res2`/`m_res3`」。起因是把阳炎爆 `SPPR707`
+  加进 `gsdmg_ok.2da` 后发现只拦住内联 `3d6`——`177 → UNDDEATH.EFF` 的 1000 点那条
+  `m_sourceRes` 是空的（EFF 的 Resource/Parent resource 全空），R1 匹配不到。现在 R1 会再查
+  这三个资源字段（`resFieldOf`），`gsCombatStats_NerfClassify` 多收 `altRes`。
+  `DEBUG_DAMAGE` 的诊断行也多了 `res=`（`m_res`）。桩测补「m_res 命中/大小写」，105 → 108 checks。
+- **0.24.2**：验证了 `m_res` 的来源——引擎会把 EFF 的 `Resource`（EFF v2 偏移 `0x30`）复制进
+  `CGameEffect.m_res`。给 `override\UNDDEATH.EFF` 只回填 `Resource = SPPR707` 后，阳炎爆那条
+  1000 点的日志变成 `res=SPPR707` → `nerf=allow`，白名单完整豁免（含内联 3d6）。
+  **这条修复不在本 mod 内**：`UNDDEATH.EFF` 是游戏资源，改的是用户 override 里的副本；
+  换装/清 override 会失效，需要重新回填。`DEBUG_DAMAGE` 已关回 `false`。
+- **0.25.0**：白名单加第二种写法——**伤害签名**。原因：`UNDDEATH.EFF` 那种「伤害全在外部 EFF 里」
+  的情况，引擎不给任何 resref，名字规则天生匹配不到；0.24.2 的解法是改游戏资源，
+  不能随 mod 发布。现在 `gsdmg_ok.2da` 扩成 5 列 `RESREF DTYPE AMOUNT NDICE DSIZE`
+  （`*` = 通配，全 `*` 行丢弃，写了 resref 就只当名字规则），命中的 `why` 记作 `sig`；
+  随附 `* 64 1000 14 6` 一条（阳炎爆对不死）。`gsCombatStats_NerfAddRow` / `NerfCellNum` /
+  `NerfSigHit` 三个 helper 是全局函数（主 chunk 的 200 个 local 名额已满，`allowSig` 也放在
+  `gscs.allowSig`）。日志改成 `削弱白名单 N 条 + 伤害签名 M 条`。桩测 108 → 130 checks。
 
 ### 曲线（0.18.6：单幅 16 行 + 柱状 + 按柱高叠放）
 
@@ -533,41 +588,72 @@ K/M/B 下**固定保留 2 位小数**（不省末尾 0：`10.00K`、`30.10K`）�
 - 要换等宽字体时**只给曲线那几个元素**加 `text font "<MONO资源名>"`，中文 label 不动。
   换完进游戏目测列宽是否对齐、相邻块之间有没有缝（`ni` 不校验字体，原来的 F11 探针已删除）。
 
-## 阶段 2：削弱判定层（默认关闭）
+## 阶段 2：削弱（0.23.1 起默认开启）
 
-组件 2 目前只做**判定**：算出「这一条该不该削、削到多少」，但不写回 effect。
+组件 2 用钩子入口真的**写回 effect**：`R1 白名单 → R2 归一 → R3 上限 → R4 观察`。
 开关在 `M_GSCS.lua` 顶部：
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `gscs.NERF_ENABLED` | `false` | 总开关；关掉时连判定都不调用 |
-| `gscs.NERF_DRYRUN` | `true` | R4 观察模式：只累计 `nerfCounters`，不改 effect |
-| `gscs.NERF_ABS_CAP` | `200` | R3 绝对值上限 |
-| `gscs.NERF_HP_FACTOR` | `3` | R3 相对上限：3 × 目标最大 HP |
+| `gscs.NERF_ENABLED` | `true` | 总开关；关掉时连判定都不调用 |
+| `gscs.NERF_DRYRUN` | `false` | R4 观察模式：`true` 只累计 `nerfCounters`，不改 effect |
+| `gscs.NERF_ABS_CAP` | `400` | R3 上限（安装期选 300/400/500；装了组件 2 时读 `override/gsnerf.2da`） |
 | `gscs.NERF_PCT_COEF` | `1` | R2 归一系数：15% → 15×coef 点 |
-| `gscs.NERF_DEBUG` | `false` | 每次「会改」打一行 `NERF` 日志（前 50 条） |
+| `gscs.NERF_SETVAL_DAMAGE` | `200` | R2 mode 1（设值类，处决/设血）统一改成这么多点伤害 |
+| `gscs.NERF_DEBUG` | `true` | 每次「会改」打一行 `NERF` 到日志（每局前 50 条） |
 
 判定顺序（`gsCombatStats_NerfClassify`，纯标量入参 + 多返回值，事件里不建表；
 白名单未命中时会有一次 resref 规范化 `sub/upper`）：
 
-1. 目标不在队伍里（`slotOf(target) < 0`）→ 放过；
-2. **R1** `m_sourceRes` 命中 `gsdmg_ok.2da` → 放过；
-3. **R2** `mode ∈ {1,2,3}` → 清模式位，数值当点数（`mode 4+` 不动）；
-4. **R3** 只对「来自 effect」（有 `sourceRes` 或 `sourceType`）的伤害：
-   `cap = min(NERF_ABS_CAP, NERF_HP_FACTOR × 目标最大HP)`，先缩骰数、再夹数值；
-   基础武器伤害（含背刺）没有来源，天然跳过；
-5. **R4** `NERF_DRYRUN` → 只记 `why`（`pct` / `cap` / `pct+cap` / `weapon` / `allow`）。
+1. 范围（`gsCombatStats_NerfInScope`）：来源必须是**队员本人或其召唤物**（`m_lSummonedBy` 指回队员），
+   且目标**不是**队伍一方 → 否则放过。削的是队伍打出去的超模伤害，不是敌人打过来的；
+2. **R1** `m_sourceRes` 命中 `gsdmg_ok.2da` 的名字列（或签名列，见下）→ 放过；
+3. **R2** `mode ∈ {1,2,3}` → 清模式位；mode 2/3（百分比）数值当点数，
+   mode 1（Set to Value，处决/设血/当回血用）统一成 `NERF_SETVAL_DAMAGE` 点、骰数归零（`mode 4+` 不动）；
+4. **R3** 对范围内的伤害夹上限，**基础武器伤害（含背刺）豁免**：
+   `cap = NERF_ABS_CAP`（安装期选 300/400/500，常量默认 400），先缩骰数、再夹数值；
+   豁免判据是「无 `resref`/`srcType` + 无骰子 + `m_slotNum < 0`」——
+   这是 `CGameSprite::Damage` 现场拼 effect 的签名（不挂物品槽），所以背刺多大都不削；
+   而 EFF 带进来的伤害会继承来源槽位（`UNDDEATH.EFF` 实测 `slotNum=0`），照样进 cap。
+   这条判据是 2026-12-10 用「两条背刺 + 一条阳炎爆」的原始字段对比定下来的；
+   （0.23.0 去掉了「3×目标最大 HP」的相对上限：它只对最大 HP 低于 100~167 的目标生效，
+   打 boss 时本就被绝对值压住，却要每个事件读一次目标最大 HP。）
+5. **R4** `NERF_DRYRUN` → 只记 `why`（`pct` / `setval` / `cap` / `pct+cap` / `setval+cap` / `weapon` / `allow` / `sig`）。
 
-白名单 `gsdmg_ok.2da` 是单列 RESREF（文件名必须 ≤8 字符，走 resref 查找），安装时 `COPY`，其它 mod 可以 `APPEND`；
+白名单 `gsdmg_ok.2da` 是 5 列：`RESREF DTYPE AMOUNT NDICE DSIZE`（文件名必须 ≤8 字符，走 resref 查找），
+安装时 `COPY`，其它 mod 可以 `APPEND`。一行两种写法：
+
+- **名字规则**：`RESREF` 填 resref，其余列写 `*` → 这个来源打出的伤害不削。
+  匹配时先看 `m_sourceRes`，**再查 `m_res`/`m_res2`/`m_res3`**（0.24.1）——EFF 带进来的伤害
+  经常没有 `m_sourceRes`，来源只留在后面几个资源字段里；
+- **签名规则**：`RESREF` 写 `*`，`DTYPE`/`AMOUNT`/`NDICE`/`DSIZE` 至少填一项，没填的列写 `*` 通配
+  （0.25.0）。SPL 把伤害放进外部 EFF 时引擎不给 resref，名字规则永远匹配不到，
+  这时按「类型 + 固定值 + 骰数 + 骰面」认。四项全 `*` 的行会被丢弃（否则等于全都放行）；
+  同时写了 resref 的行只当名字规则。`DTYPE` 用 `DAMAGES.IDS` 的位值：
+  `0` 钝击 / `1` 酸 / `2` 冰 / `4` 电 / `8` 火 / `16` 刺 / `32` 毒 / `64` 魔法 /
+  `128` 远程 / `256` 斩击 / `512` 魔法火 / `1024` 魔法冰 / `2048` 震慑。
+
+随附的两条示例：`SPPR707`（阳炎爆，名字规则，管住内联 `3d6`）和
+`* 64 1000 14 6`（阳炎爆对不死的 `UNDDEATH.EFF`：魔法 / 固定 1000 / 14d6，签名规则）。
+
+> 签名规则是按数值指纹认伤害：换一个 mod 版本、把 1000 改成 1200，这条就失效了。
+> 名字规则（resref）稳，能用名字就别用签名。
+
 运行期在 `install()` 里读一次：先 `EEex_Resource_Load2DA("GSDMG_OK")`（引擎资源管理器，不依赖 io），
 失败再退回 `override/gsdmg_ok.2da` 文本解析；两者都没有就是空表，不阻断安装。
-日志会打 `来源=eeex/io/none`。
+日志会打 `削弱白名单 N 条 + 伤害签名 M 条（来源=eeex/io/none）`。
 
-> 想先观察：`NERF_ENABLED=true` + 保持 `NERF_DRYRUN=true`，
-> 日志形如 `NERF cap mode=0 amt=500->200 nd=0->0 cap=200 res=[SPPR999]`。
+**R3 上限在安装时选档**：组件 2 是 `SUBCOMPONENT` 组，装的时候三选一——`上限 300 / 400 / 500 点`。
+选哪档就拷 `gsnerf300/400/500.2da` → `override/gsnerf.2da`，`install()` 里用同一套「EEex 2DA API →
+io 文本 → 常量默认值」读它，打 `上限=400（来源=eeex）`。所以：换档 = 重装组件 2（或手改
+`override/gsnerf.2da`，不必重装）；没装组件 2 时用代码里的默认值 400。
+
+> 想先观察：`NERF_ENABLED=true` + `NERF_DRYRUN=true`，
+> 日志形如 `NERF cap mode=0 amt=500->200 nd=0->0 cap=200 res=[SPPR999]`（`note()` 落 `gsCombatStats.log`）。
 > 阈值确认后再关掉 `NERF_DRYRUN` 才是真削。
 
-桩测：`tests/stage2_smoke.lua`（63 条断言，含 `APPLY` 真改写 effect 的接线与 2DA API 读取）。
+桩测：`tests/stage2_smoke.lua`（130 条断言，含 `APPLY` 真改写 effect 的接线、来源/目标范围判定、
+名字规则与签名规则的命中/不命中、`gsnerf.2da` 上限读取与 5 列 2DA API 读取）。
 
 ## 阶段 0：观察日志
 
@@ -630,9 +716,9 @@ C:\ProgramData\anaconda3\python.exe -X utf8 bg-eeex-combat-stats\scripts\check_g
 ```
 
 预期：`stage0` → `ALL PASS (8 events)`；`stage1` → `ALL PASS (battles=18, events=59)`；
-`stage2` → `ALL PASS (63 checks)`；i18n → `i18n OK`（worst width 90% = `zh_CN menu.hotkey`）；
+`stage2` → `ALL PASS (130 checks)`；i18n → `i18n OK`（worst width 90% = `zh_CN menu.hotkey`）；
 menu → `menu OK (195 elements, 27 clickable, 4 gated, worst overlap 0%)`；
-resref → `resref OK (5 override copies, all <= 8 chars)`。
+resref → `resref OK (8 override copies, all <= 8 chars)`。
 
 ## 设计要点
 

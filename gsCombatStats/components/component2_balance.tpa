@@ -1,11 +1,21 @@
 // gsCombatStats —— 组件 2：平衡性调整
 //
 // 判定层已在 M_GSCS.lua 落地（R1 白名单 / R2 百分比归一 / R3 数值上限），
-// 但 gscs.NERF_ENABLED 默认 false，所以装了也不会改变任何伤害数值。
-// 想先观察就打开 NERF_ENABLED 并保持 NERF_DRYRUN=true（只打 NERF 日志）。
+// 0.23.1 起默认开启（NERF_ENABLED=true、DRYRUN=false），装上就会改数值。
+// 想先观察就保持 NERF_ENABLED 并打开 NERF_DRYRUN=true（只打 NERF 日志）。
 //
-// 白名单设计：单列 RESREF（大写），运行期读一次进哈希表，事件里 O(1) 查表。
-// 其它 mod 可以用 APPEND 往表里加自己的资源名。
+// 范围：来源是队员本人或其召唤物、目标是队伍以外——压的是队伍打出去的超模伤害。
+// 百分比（mode 2/3）归一成点数；设值类（mode 1，处决/设血）统一成 NERF_SETVAL_DAMAGE 点。
+// R3 的豁免只有「基础武器伤害签名」：无 resref/srcType + 无骰子 + m_slotNum<0
+// （0.24.0，实测两条背刺 slotNum=-1、阳炎爆的 EFF 伤害 slotNum=0）。背刺不削，
+// EFF 里丢 resref 的伤害照样夹。
+//
+// 白名单设计：5 列 RESREF / DTYPE / AMOUNT / NDICE / DSIZE（大写 resref），运行期读一次，
+// 名字规则进哈希表（事件里 O(1) 查表），签名规则进数组（几条标量比较）。
+// 其它 mod 可以用 APPEND 往表里加自己的资源名；名字查不到的 EFF 伤害用签名列。
+//
+// R3 的绝对上限（gsnerf.2da）由 .tp2 的三个 SUBCOMPONENT 各自 COPY，不在这里：
+// 同一份 .tpa 被三个子组件共用，档位写在 tp2 的 COPY 行里（300/400/500）。（0.25.0 加签名列）
 
 COPY ~gsCombatStats/2da/gsdmg_ok.2da~ ~override/gsdmg_ok.2da~
 

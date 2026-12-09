@@ -1018,37 +1018,65 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 �
 
 | 规则 | 触发 | 动作 | 默认 |
 |---|---|---|---|
-| **R1 白名单** | `m_sourceRes` 命中白名单 | 完全跳过（不改） | 阳炎爆、剧情必杀等手工录入 |
-| **R2 百分比归一** | `mode = type & 0xFFFF` 为 1/2/3 | 清模式位（`type & 0xFFFF0000`）；`m_effectAmount = f(数值)` | `f(x)=x`（15% → 15 点） |
-| **R3 数值上限** | `raw = 数值 + 骰数×骰面 > cap`，且该事件「来自 effect」（见 3.2） | 先缩骰数，再夹数值 | `cap = min(200, 3×目标最大HP)` |
-| **R4 观察模式** | 全局开关 | 只记录「本会削成什么」，不改 effect | 上线初期默认开 |
+| **R1 白名单** | `m_sourceRes` 命中白名单的名字列；或「伤害类型/固定值/骰数/骰面」命中签名列 | 完全跳过（不改） | 阳炎爆、剧情必杀等手工录入 |
+| **R2 百分比归一** | `mode = type & 0xFFFF`（1 设值 / 2 设为百分比 / 3 扣百分比） | 清模式位（`type & 0xFFFF0000`）；mode 2/3 数值当点数，mode 1 改成固定点数、骰数归零 | `f(x)=x`（15% → 15 点）；设值类 → 200 点 |
+| **R3 数值上限** | `raw = 数值 + 骰数×骰面 > cap`，且该事件「来自 effect」（见 3.2） | 先缩骰数，再夹数值 | `cap = 上限`，安装期选 300/400/500 |
+| **R4 观察模式** | 全局开关 | 只记录「本会削成什么」，不改 effect | 0.23.1 起默认**关**（真削） |
 
-> **实现状态（2026-12-04，0.11.0）**：判定层已落地在 `M_GSCS.lua` 的
+> **实现状态（2026-12-04，0.11.0；2026-12-09，0.23.1 起默认真削）**：判定层已落地在 `M_GSCS.lua` 的
 > `gsCombatStats_NerfClassify`（纯标量入参 + 多返回值，事件里不建表、不拼日志串），
-> 调用点在 `onDamageStart`，由 `gscs.NERF_ENABLED` 控制（**默认 `false`**，装上去也不改任何数值）。
+> 调用点在 `onDamageStart`，由 `gscs.NERF_ENABLED` 控制。0.11.0–0.23.0 默认 `false`（只判定）；
+> **0.23.1 起 `NERF_ENABLED=true` + `NERF_DRYRUN=false`**，装上就写回 effect。
 > 具体实现：
 >
-> - R1：resref 截 8 字符 + 转大写后查哈希表；`gsCombatStats_NerfParseAllow` 只认「行首数字 + 值」，
+> - R1：resref 截 8 字符 + 转大写后查哈希表；`gsCombatStats_NerfParseAllow` 只认「行首数字 + 单元格」，
 >   所以表头/默认值行自动跳过，行内 `//` 注释不影响。
-> - R2：只对 `mode ∈ {1,2,3}`（未知的 4+ 不动）；清 `flags` 低 16 位，`f(x)=x×NERF_PCT_COEF`（默认 1）。
-> - R3：`cap = min(NERF_ABS_CAP, NERF_HP_FACTOR × 目标最大HP)`，两值任一为 0 时用另一个；
->   先缩 `m_numDice = floor(max(0, cap-数值)/骰面)`，再 `m_effectAmount = min(数值, cap)`。
+>   0.25.0 起同一个 2DA 还支持**伤害签名**列（`RESREF DTYPE AMOUNT NDICE DSIZE`，`*` = 通配）：
+>   `RESREF` 是 `*`、签名列至少填一项才当签名规则（全 `*` 行丢弃），
+>   匹配上 `why=sig`；签名检查排在「基础武器伤害豁免」之后，背刺的 `why` 仍是 `weapon`。
+> - R2：只对 `mode ∈ {1,2,3}`（未知的 4+ 不动）；清 `flags` 低 16 位。
+>   mode 2/3 是「百分比」，`f(x)=x×NERF_PCT_COEF`（默认 1）；mode 1 是「Set to Value」
+>   （处决设 1、设血，也常被拿来当回血），原值没有可比意义（1 → 1 点伤害等于没削），
+>   所以统一成 `NERF_SETVAL_DAMAGE`（默认 200）点伤害、骰数归零，之后照样过 R3。
+> - R3：`cap = NERF_ABS_CAP`，先缩 `m_numDice = floor(max(0, cap-数值)/骰面)`，
+>   再 `m_effectAmount = min(数值, cap)`。
+>   **豁免只在「基础武器伤害签名」上生效**（0.24.0，判据见 §3.2）：
+>   无 resref/srcType + 无骰子 + `m_slotNum < 0`——即 `CGameSprite::Damage` 现场拼的
+>   那个 effect；背刺/暴击多大都不削，其余（含 EFF 里丢 resref 的伤害）一律夹。
+>   **「3×目标最大HP」的相对上限已于 2026-12-09 去掉**（0.23.0）：它只在目标最大 HP
+>   低于 100~167 时比绝对值更小（打 boss 本来就被绝对值压住），却要求每个伤害事件读一次
+>   目标最大 HP（`m_derivedStats` 走 EEex 的 C `__index`，0.3–1 µs），收益为零。
+>   **`NERF_ABS_CAP` 是安装期选的**（0.22.0）：组件 2 是 `SUBCOMPONENT` 组，
+>   三档 `gsnerf300/400/500.2da` 投到 `override/gsnerf.2da`，`install()` 读它覆盖常量
+>   （EEex 2DA API → io 文本 → 常量默认 400），日志打 `上限=…（来源=eeex/io/default）`。
 > - R4：`NERF_DRYRUN` 时返回「会改成什么」但只累加计数（`gscs.nerfCounters`），不写 effect。
 > - 白名单在 `install()` 里读一次：优先 `EEex_Resource_Load2DA("GSDMG_OK")` +
->   `getAtPoint(0,y)`（不依赖 io，走引擎的 override 优先级）；API 不可用才退回读
->   `override/gsdmg_ok.2da` 文本；两者都没有就是空表（不阻断安装）。`gscs.allowVia` 记录来源。
+>   `getAtPoint(x,y)`（不依赖 io，走引擎的 override 优先级）；API 不可用才退回读
+>   `override/gsdmg_ok.2da` 文本；两者都没有就是空表（不阻断安装）。`gscs.allowVia` 记录来源，
+>   `gscs.allowSig` 放签名规则（数组）。列超出范围时 `getAtPoint` 返回默认值，所以老的单列写法照样能读。
 >   文件名必须 ≤8 字符（resref 上限），所以用 `gsdmg_ok` 而不是 `gsdmg_allow`。
 >
-> 桩测 `tests/stage2_smoke.lua`（63 条断言）覆盖：白名单大小写/截断、范围外、基础武器跳过 R3、
-> 绝对/相对上限、缩骰数、`room` 为负、百分比归一与系数、`mode 4` 不归一、纯骰子伤害、
-> 2DA 文本解析 + EEex API 读取（假 C2DArray）+ API/io 都缺，以及 `APPLY` 真改写 effect 的接线。
-> 双运行时 `ALL PASS (63 checks)`。
+> **适用范围（2026-12-09 修正方向）**：原实现把 `inScope` 写成「目标是队员」
+> （`slotOf(targetSprite) >= 0`），那等于只削**敌人打过来**的伤害，跟组件 2 的目的相反。
+> 现在 `gsCombatStats_NerfInScope` 判**来源**：队员本人或其召唤物（`m_lSummonedBy` 指回队员）
+> 打出去、且目标不是队伍一方（队员或其召唤物）——压的是队伍的输出。
+> 基础武器伤害仍然碰不到（R3 只认带 `sourceRes`/`sourceType` 的 effect 伤害），
+> 纯武器数值超模要另做（出口钩子或按 ITM resref）。
+>
+> 桩测 `tests/stage2_smoke.lua`（130 条断言）覆盖：白名单大小写/截断、范围外、来源/目标范围判定
+> （队员·召唤物·敌人·友伤）、基础武器跳过 R3、上限夹取（与目标最大 HP 无关）、缩骰数、`room` 为负、
+> 百分比归一与系数、mode 1 固定伤害与可配置、`mode 4` 不归一、纯骰子伤害、
+> 2DA 文本解析 + EEex API 读取（假 C2DArray，单列与 5 列各一）、API/io 都缺、
+> 上限 2DA（`gsnerf.2da`）的解析与读取、名字规则与签名规则的命中/不命中/全通配丢弃，
+> 以及 `APPLY` 真改写 effect 的接线。双运行时 `ALL PASS (130 checks)`。
 
 **R2 为什么要做**：百分比是绕过抗性的（1.5 表），也是「百分比超模」的根源；
 归一成普通伤害后，抗性、豁免、难度全部重新生效——这才是有意义的削弱。
 
-**R3 的两种上限要叠加**：单独 200 的绝对值会在 ToB/高难 mod 里误伤（合法单体法术 250+ 很常见）；
-单独「3×最大 HP」又拦不住打 400 血 boss 的 1000 点单体。两个取小更稳。
+**R3 只保留一个绝对上限**：早先设计是 `min(200, 3×最大HP)` 两个取小，
+但实测下来「3×最大 HP」只在目标最大 HP 低于 100~167 时才有意义（打 boss 时绝对值更小），
+而每个伤害事件都要为此读一次目标最大 HP。0.23.0 改成单纯的绝对值 300/400/500 三档
+（安装期选），代价是打小怪时的过量伤害数字会变大（怪照样死）。
 注意 cap 只约束**入口的定义值**：引擎内部还会乘抗性与增伤（实测职业技能 +66%），
 落地值可能超过 cap，别把它当最终伤害上限（见 1.7 第 3 条）。
 
@@ -1059,8 +1087,9 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 �
 
 ### 3.2 白名单，以及「基础武器伤害」怎么摘出去
 
-白名单放 **2DA**（例如 `gsdmg_ok.2da`：一列 resref；名字必须 ≤8 字符），安装时 `COPY`，其它 mod 可以 `APPEND`。
-Lua 启动时读一次进哈希表，事件里只做 O(1) 查表。
+白名单放 **2DA**（`gsdmg_ok.2da`：5 列 `RESREF DTYPE AMOUNT NDICE DSIZE`；名字必须 ≤8 字符），
+安装时 `COPY`，其它 mod 可以 `APPEND`。前四列之外的写法见下面「伤害签名」一节。
+Lua 启动时读一次进哈希表（名字列）与数组（签名列），事件里只做 O(1) 查表 / 几条标量比较。
 读取顺序：`EEex_Resource_Load2DA`（引擎资源管理器，override 优先、不依赖 io）→
 io 文本解析（老 EEex 兜底）→ 空表 + 警告；日志里会打来源（`来源=eeex/io/none`）。
 
@@ -1087,19 +1116,54 @@ io 文本解析（老 EEex 兜底）→ 空表 + 警告；日志里会打来源�
 `sourceSprite` 参数照样是攻击者，`m_sourceId` 也写了攻击者的对象 ID（见 1.4）。
 这里只用「资源来源是否为空」来区分「effect 伤害」和「基础武器伤害」。
 
-于是 R3 的判据：
+于是 R3 的豁免判据（2026-12-10 用「两条背刺 + 一条阳炎爆」的原始字段定稿）：
 
-| 判据 | 怎么处理 |
+| 签名 | 怎么处理 |
 |---|---|
-| `mode ~= 0` | 一定来自 effects（百分比）→ 该削 |
 | `m_sourceRes ~= ""` 或 `m_sourceType ~= 0` | 来自 ITM/SPL 的 effect → 该削 |
-| 两条都不满足 | 视为基础武器伤害（含背刺）→ **跳过 R3** |
+| 无 resref、无骰子（`numDice=0` 且 `diceSize=0`）、**`m_slotNum < 0`** | 基础武器伤害（含背刺）→ **豁免** |
+| 其余（含无 resref 但有骰子、或 `m_slotNum >= 0` 的 EFF 伤害） | 该削 |
 
-**阶段 0 实测（2026-12-01，13 条样本）**：普通武器命中全部是 `srcType=0` + `srcRes=[]`（`fromEff=0`）；
-法术（`srcType=1`，样本 `C4EF401`）与物品触发（`srcType=2`，样本 `C4EFJW3A`）都带 resref（`fromEff=1`）。
-也就是说**基础武器伤害与 effect 伤害在当前样本里能干净分开**，本节判据成立。
-剩下的风险是「某些 SPL 内嵌 effect 的 Parent Resource 为空」——这类样本还没收到；
-若真出现，按原方案降级：**只对 `mode ~= 0` 套 R3**，或改成「按 SPL resref 黑名单」，都不会误伤背刺。
+**判据从哪来（2026-12-10 实测）**：两条背刺与一条阳炎爆的 `CGameEffect` 字段对比——
+
+| 字段 | 背刺（`taken=107/121`） | 阳炎爆 1000（`taken=1046`） |
+|---|---|---|
+| `dtype` | `16(piercing)` | `64(magic)` |
+| `dice` | `0x0` | `14x6` |
+| **`m_slotNum`** | **`-1`** | **`0`** |
+| `m_savingThrow` | `0` | `16777216`（bit24，EFF 里写的 bypass mirror image） |
+| 其余（school / secondaryType / sourceFlags / res2/3 …） | 全 0 / 空 | 全 0 / 空 |
+
+`m_slotNum=-1` 是 `CGameSprite::Damage` 现场拼 effect 留下的签名（不挂任何物品槽）；
+EFF/ITM 带来的效果会继承来源槽位（`UNDDEATH.EFF` 的 `Source item slot` 是 `SLOT_AMULET=0`）。
+所以「无 resref + 无骰 + slotNum<0」三条件同时成立才豁免——背刺再大也不削，
+而 EFF 里没有 resref 的固定/带骰伤害照样进 cap。
+
+早先（2026-12-01）的样本结论仍然成立：普通武器命中 `srcType=0 + srcRes=[]`，
+法术 `srcType=1`、物品触发 `srcType=2` 都带 resref；只是**只靠 resref 区分不够**，
+`177 → EFF` 这条链会把 resref 丢掉，所以补上 `m_slotNum` 这一维。
+
+**想让 EFF 伤害进白名单（2026-12-10 实测可行）**：`177` 引用的 EFF 只是把伤害定义搬进来，
+`m_sourceRes` 是空的；但引擎会**把 EFF 自己的字段复制进 `CGameEffect`**（`school` /
+`secondaryType` / `savingThrow` / `slotNum` 都与 EFF 对得上），其中 `m_res` 对应 EFF v2 偏移
+`0x30` 的 `Resource`。把那个 8 字节回填成来源法术名（例如 `SPPR707`），白名单的
+`m_res`/`m_res2`/`m_res3` 匹配就能命中——实测阳炎爆的 1000 点从 `cap(500)` 变成 `allow`。
+注意这是**改游戏资源**（`override\UNDDEATH.EFF`），不属于本 mod 的产物，清 override 就失效。
+
+**可发布的做法：伤害签名（0.25.0）**。上一条路子不适合随 mod 分发（覆盖别的 mod 也在用的
+游戏资源）。既然 `m_sourceRes` 永远为空、EFF 里也没有名字可查，就只能按**伤害本身的指纹**认：
+
+| 列 | 含义 | 例子（阳炎爆对不死） |
+|---|---|---|
+| `RESREF` | 名字规则用；写 `*` 表示这行是签名规则 | `*` |
+| `DTYPE` | `DAMAGES.IDS` 位值（`0` 钝 / `1` 酸 / `2` 冰 / `4` 电 / `8` 火 / `16` 刺 / `32` 毒 / `64` 魔法 / `128` 远程 / `256` 斩 / `512` 魔法火 / `1024` 魔法冰 / `2048` 震慑） | `64` |
+| `AMOUNT` | `m_effectAmount`（固定值） | `1000` |
+| `NDICE` | `m_numDice` | `14` |
+| `DSIZE` | `m_diceSize` | `6` |
+
+没填的列写 `*` = 通配（至少填一项，全 `*` 的行会被丢弃）；四个字段都是**入口定义值**，
+不是掷骰结果（1046 / 1049 / 1060 那些是出口值，别拿它当签名）。签名规则的代价是按数值指纹认：
+mod 改版把 1000 调成 1200 就失效，所以能用 resref 名字就别用签名。
 
 ### 3.3 判定顺序（伪代码，仅供讨论）
 
@@ -1111,20 +1175,28 @@ local srcRes   = effect.m_sourceRes
 local srcType  = effect.m_sourceType
 local fromEffect = (srcRes ~= "") or (srcType ~= 0)
 
-if not shouldFilter(targetSprite) then return end          -- 只对队员/玩家阵营
-if allowList[srcRes] then return end                       -- R1
+-- 只削队伍打出去的：来源是队员本人或其召唤物，目标不是队伍一方
+if not srcIsPartySide(sourceSprite) or dstIsPartySide(targetSprite) then return end
+if allowList[srcRes] then return end                       -- R1（名字列）
 if dryRun then log(...); return end                        -- R4
+
+-- 基础武器伤害（含背刺）豁免：无 resref + 无骰子 + 不挂物品槽
+local weaponBase = (not fromEffect) and slotNum < 0
+                   and effect.m_numDice == 0 and effect.m_diceSize == 0
+if weaponBase then return end
+
+-- R1（签名列）：EFF 伤害没有名字，按类型/固定值/骰数/骰面认
+if sigHit(allowSig, typeBits, effect.m_effectAmount,
+          effect.m_numDice, effect.m_diceSize) then return end
 
 if mode ~= 0 then                                          -- R2（背刺 mode 恒 0，不会进来）
     effect.m_dWFlags = EEex_BAnd(t, 0xFFFF0000)
     effect.m_effectAmount = flatFromPercent(effect.m_effectAmount)
 end
 
-if fromEffect then                                         -- 基础武器伤害（含背刺）跳过 R3
-    local cap = math.min(absCap, hpFactor * targetMaxHP(targetSprite))
-    local raw = effect.m_effectAmount + effect.m_numDice * effect.m_diceSize
-    if raw > cap then clipTo(effect, cap); log(...) end
-end
+local cap = absCap                                         -- 安装期选的 300/400/500，不看目标 HP
+local raw = effect.m_effectAmount + effect.m_numDice * effect.m_diceSize
+if raw > cap then clipTo(effect, cap); log(...) end
 ```
 
 ### 3.4 与 Part 1 的联动：拦截记录
@@ -1136,8 +1208,9 @@ end
 
 ### 3.5 风险与覆盖盲区
 
-1. **模式 1/2 不一定是攻击**：模式 1 有「把 HP 设成 1」的处决脚本，模式 2 可能出现
-   `数值=100` 的「设为满血」。一刀切会把治疗改成伤害 → 必须白名单，或只对敌方/只对伤害方向。
+1. **模式 1/2 不一定是攻击**：模式 1 有「把 HP 设成 1」的处决脚本（现在是固定 200 点伤害，
+   比处决弱、但打到队友的治疗/设血效果上就会变成一次伤害），模式 2 可能出现
+   `数值=100` 的「设为满血」。一刀切仍会把这类辅助效果改成伤害 → 必须白名单兜底。
 2. **抗性落差**：百分比原本不吃抗性，归一后吃。15% 最大 HP 变 `15×(1-抗性)` 点，可能只有 4~5 点。
    如果觉得削过头，给 `f(x)` 加个系数（如 15% → 60 点），别直接改回百分比。
 3. **覆盖盲区**（都不经过 ApplyEffect）：`Slay`/`Death`、等级吸取、石化/定身、
@@ -1159,9 +1232,9 @@ end
 | 1 | Part 1 统计本体：队员×15 类累计 + 承伤两桶 + 召唤物 + 本场 + 上一场 + 落盘 | 统计可用（面板留到 1.5） |
 | 1.5 | 面板（累计 / 上一场 / 拦截三页） | 0.18.3 单页**五视图 + 帮助页**：排序 / 类型下钻 / DPR 峰值·平均 / 历史最高 DPR / **分人曲线（单幅 87 档 + 图例点选）** / 中英双语（F8）；tooltip / 拦截页未做 |
 | 1.6 | 治疗（提供者 2 桶 + 被治疗，见 2.2.2） | 汇编钩子已装；0.8.2 起默认入账（`HEAL_ACCOUNT=true`），无来源的再生类自愈只计数不入账 |
-| 2 | Part 2 **观察模式**：只记录「会削成什么」 | 0.11.0 出**判定层**（`gsCombatStats_NerfClassify` + `gsdmg_ok.2da`），默认 `NERF_ENABLED=false`；桩测 `stage2_smoke` 覆盖 |
-| 3 | Part 2 真削：R1 白名单 + R2 归一 + R3 上限 | 判定层已就绪，等真实战斗的观察数据校准阈值后再打开 |
-| 4 | 拦截页 + 参数外置（2DA/ini） | 可维护性 |
+| 2 | Part 2 **观察模式**：只记录「会削成什么」 | 0.11.0 出**判定层**（`gsCombatStats_NerfClassify` + `gsdmg_ok.2da`）；0.21.0 范围修正为「来源是队伍一方」（`gsCombatStats_NerfInScope`）；桩测 `stage2_smoke` 覆盖 |
+| 3 | Part 2 真削：R1 白名单 + R2 归一（mode 2/3 百分比、mode 1 固定 200）+ R3 上限 | **0.23.1 起默认开启**（`NERF_ENABLED=true` + `DRYRUN=false`）；`NERF` 日志进 `gsCombatStats.log` 供继续校准 |
+| 4 | 拦截页 + 参数外置（2DA/ini） | 可维护性；上限已外置到 `override/gsnerf.2da`（0.22.0） |
 
 先做 0 再定阈值：没有真实样本，200 这种数字一定会调。
 
@@ -1189,7 +1262,8 @@ end
 **换位后数字跟 tag 走**、**同 tag 冲突加后缀**、F9 身份行与承伤行，双运行时 `ALL PASS`。
 **尚未做**：tooltip 明细 / 拦截页、进战斗自动清零的开关、曲线的对数轴与低 DPR 阈值；
 读档回调仍是「时间倒退 / 前跳 4 小时」启发式，不是精确识别；
-Part 2 的**判定层已实现（默认关闭 + 观察）**，真削（写回 effect 上线）未开。
+Part 2 的**削弱已默认开启（0.23.1：`NERF_ENABLED=true` + `DRYRUN=false`）**；
+想只观察就 `gscs.NERF_DRYRUN = true`，`NERF` 行会落 `gsCombatStats.log`。
 治疗入账自 0.8.2 起默认开启（见 2.2.2）；面板五视图 / 排序 / 下钻 / 分人曲线单幅 + 图例点选（0.18.3）
 与中英双语 + 帮助页（0.17.0）均已落地，见 §2.6 / §2.6.2。
 

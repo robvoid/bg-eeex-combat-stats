@@ -1,4 +1,6 @@
 2DA V1.0
 *
-        RESREF
-0       GSDUMMY0
+        RESREF   DTYPE    AMOUNT   NDICE    DSIZE
+0       GSDUMMY0 *        *        *        *
+1       SPPR707  *        *        *        *
+2       *        64       1000     14       6

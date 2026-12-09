@@ -9,4 +9,7 @@
 @1002 = ~组件 2 只支持《博德之门 II：增强版》与 EET。~
 @1003 = ~组件 2 需要 EEex，且务必用 InfinityLoader.exe 启动游戏。~
 @1010 = ~[gsCombatStats] 组件1：已安装 override/M_GSCS.lua、gscsui.menu 与中英文语言表（F8 面板 / F9 快照）。~
-@1011 = ~[gsCombatStats] 组件2：已安装白名单 override/gsdmg_ok.2da（判定层已实现，NERF_ENABLED 默认关闭）。~
+@1011 = ~[gsCombatStats] 组件2：已安装白名单 override/gsdmg_ok.2da 与上限配置 override/gsnerf.2da（削弱默认开启，只削队伍打出的伤害）。~
+@1012 = ~上限 300 点~
+@1013 = ~上限 400 点~
+@1014 = ~上限 500 点~

@@ -179,6 +179,8 @@ local gs = gsCombatStats
 -- 否则 5 s / 30 s 这类早切会改掉老用例里「长空档仍算一场」的前提。
 gs.BATTLE_MIN_SEC, gs.BATTLE_MIN_DEALT = 0, 0
 gs.BATTLE_QUIET = 0
+-- 削弱层 0.23.1 起默认开启；桩测要的是原始伤害数字，这里关掉（它有自己的 stage2）
+gs.NERF_ENABLED = false
 assert(gs.installed == true, "钩子未安装")
 assert(gs.gateActive == true, "闸门未打开")
 assert(gs.gameVersion == "2.7", "伤害钩子路径也应识别版本指纹，实际 " .. tostring(gs.gameVersion))
