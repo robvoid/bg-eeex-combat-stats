@@ -2571,7 +2571,7 @@ function gsCombatStats_Num(v)
 		end
 		local w = a / div
 		if w < 100 then
-			s = (string.format("%.1f", w):gsub("%.0$", "")) .. unit   -- 12.3K / 10K
+			s = string.format("%.2f", w) .. unit   -- 12.35K / 10.00K
 		else
 			s = string.format("%.0f", w) .. unit
 		end

@@ -1005,14 +1005,15 @@ expect("长战斗：maxSec 跟到 340", battle.maxSec == 340, tostring(battle.ma
 -- 10j) 数字压缩：四位以内原样，超过换 K / M / B（纯 ASCII，多语言不用翻译单位）
 ------------------------------------------------------------
 expect("数字：9999 原样", gsCombatStats_Num(9999) == "9999", gsCombatStats_Num(9999))
-expect("数字：10000 → 10K", gsCombatStats_Num(10000) == "10K", gsCombatStats_Num(10000))
-expect("数字：12345 → 12.3K", gsCombatStats_Num(12345) == "12.3K", gsCombatStats_Num(12345))
-expect("数字：999999 → 1M", gsCombatStats_Num(999999) == "1M", gsCombatStats_Num(999999))
-expect("数字：1234567 → 1.2M", gsCombatStats_Num(1234567) == "1.2M", gsCombatStats_Num(1234567))
+expect("数字：10000 → 10.00K", gsCombatStats_Num(10000) == "10.00K", gsCombatStats_Num(10000))
+expect("数字：12345 → 12.35K", gsCombatStats_Num(12345) == "12.35K", gsCombatStats_Num(12345))
+expect("数字：30150 → 30.15K", gsCombatStats_Num(30150) == "30.15K", gsCombatStats_Num(30150))
+expect("数字：999999 → 1.00M", gsCombatStats_Num(999999) == "1.00M", gsCombatStats_Num(999999))
+expect("数字：1234567 → 1.23M", gsCombatStats_Num(1234567) == "1.23M", gsCombatStats_Num(1234567))
 expect("数字：123456789 → 123M", gsCombatStats_Num(123456789) == "123M",
 	gsCombatStats_Num(123456789))
-expect("数字：2.5e9 → 2.5B", gsCombatStats_Num(2.5e9) == "2.5B", gsCombatStats_Num(2.5e9))
-expect("数字：负数保留符号", gsCombatStats_Num(-23456) == "-23.5K", gsCombatStats_Num(-23456))
+expect("数字：2.5e9 → 2.50B", gsCombatStats_Num(2.5e9) == "2.50B", gsCombatStats_Num(2.5e9))
+expect("数字：负数保留符号", gsCombatStats_Num(-23456) == "-23.46K", gsCombatStats_Num(-23456))
 -- 三格拆分与合并串保持同一口径（曲线视图里这三格是空的，先切回累计）
 gsCombatStats_SetView("acc")
 expect("三格：承伤物理格", gsCombatStats_PanelTakenK(1, 1) == "12", gsCombatStats_PanelTakenK(1, 1))

@@ -1272,7 +1272,7 @@ menu
 
 	label
 	{
-		area 146 222 46 28
+		area 132 222 60 28
 		enabled true
 		text lua "gsCombatStats_SparkY(0)"
 		text point 12
@@ -1282,7 +1282,7 @@ menu
 
 	label
 	{
-		area 146 267 46 28
+		area 132 267 60 28
 		enabled true
 		text lua "gsCombatStats_SparkY(1)"
 		text point 12
@@ -1292,7 +1292,7 @@ menu
 
 	label
 	{
-		area 146 312 46 28
+		area 132 312 60 28
 		enabled true
 		text lua "gsCombatStats_SparkY(2)"
 		text point 12
@@ -1302,7 +1302,7 @@ menu
 
 	label
 	{
-		area 146 357 46 28
+		area 132 357 60 28
 		enabled true
 		text lua "gsCombatStats_SparkY(3)"
 		text point 12
