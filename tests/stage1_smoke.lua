@@ -175,8 +175,10 @@ assert(listeners.ui, "应注册 UI 载入回调")
 listeners.ui()
 
 local gs = gsCombatStats
--- 现有战斗边界用例默认关闭「干扰场过滤」（过滤逻辑另有 12b 专段单独打开）
+-- 现有战斗边界用例默认关闭「干扰场过滤」与「引擎静默窗口」（两者各在 12b / 12d 专段单独打开），
+-- 否则 5 s / 30 s 这类早切会改掉老用例里「长空档仍算一场」的前提。
 gs.BATTLE_MIN_SEC, gs.BATTLE_MIN_DEALT = 0, 0
+gs.BATTLE_QUIET = 0
 assert(gs.installed == true, "钩子未安装")
 assert(gs.gateActive == true, "闸门未打开")
 assert(gs.gameVersion == "2.7", "伤害钩子路径也应识别版本指纹，实际 " .. tostring(gs.gameVersion))
@@ -1285,33 +1287,87 @@ G_ticks = G_ticks + 100 * 1000
 filterHit(1)
 local prevLast = S().last["u11"] and S().last["u11"][IDX.fire] or nil
 
--- 太短：1 秒内打 31 点，等 91 秒被下一次伤害切场 → 丢弃（不覆盖上一场）
+-- 两条阈值是「或」：够长 **或** 打得够多，任一条满足就算真战斗；两条都不满足才丢。
+-- A) 既太短又几乎没输出：1 秒 31 点 → 丢弃（不覆盖上一场）
 gs.BATTLE_MIN_SEC, gs.BATTLE_MIN_DEALT = 5, 50
 G_ticks = G_ticks + 1 * 1000
 filterHit(30)
 G_ticks = G_ticks + 91 * 1000
 filterHit(1)
-expect("干扰场：不足 5 秒不覆盖上一场",
+expect("干扰场：既不到 5 秒、输出也不到 50 才丢弃",
 	(S().last["u11"] and S().last["u11"][IDX.fire] or nil) == prevLast,
 	tostring(S().last["u11"] and S().last["u11"][IDX.fire]))
 
--- 输出太低：6 秒内只打 11 点 → 同样丢弃
+-- B) 够长但输出低：6 秒 11 点 → 任一条满足就算真战斗，照常进上一场
 G_ticks = G_ticks + 6 * 1000
 filterHit(10)
 G_ticks = G_ticks + 91 * 1000
 filterHit(1)
-expect("干扰场：总输出 < 50 不覆盖上一场",
-	(S().last["u11"] and S().last["u11"][IDX.fire] or nil) == prevLast,
+expect("干扰场：够 5 秒就算真战斗（输出低也进上一场）",
+	(S().last["u11"] and S().last["u11"][IDX.fire] or 0) == 11,
 	tostring(S().last["u11"] and S().last["u11"][IDX.fire]))
 
--- 正常场：6 秒打 61 点 → 照常记入上一场
-G_ticks = G_ticks + 6 * 1000
+-- C) 秒杀但够痛：1 秒 61 点 → 输出满足阈值，同样算真战斗
+G_ticks = G_ticks + 1 * 1000
 filterHit(60)
 G_ticks = G_ticks + 91 * 1000
 filterHit(1)
-expect("正常场照常记入上一场",
+expect("干扰场：输出够 50 就算真战斗（不足 5 秒也进上一场）",
 	(S().last["u11"] and S().last["u11"][IDX.fire] or 0) == 61,
 	tostring(S().last["u11"] and S().last["u11"][IDX.fire]))
+
+------------------------------------------------------------
+-- 12c) 周期自愈当心跳：没有伤害事件时也要能落到 90 s 切场
+--     以前 tickBattle 只挂在「队员相关伤害」与 F9 上。实测日志：一条 0 伤害事件开了场，
+--     之后 6 分钟只有 srcId=-1 的自愈，战斗状态一直挂着，90 s 与 5 min 两个阈值都没生效。
+------------------------------------------------------------
+gs.BATTLE_MIN_SEC, gs.BATTLE_MIN_DEALT = 5, 50
+G_ticks = G_ticks + 100 * 1000
+heal(-1, hero2, 60, 61, 1)               -- 先靠心跳把上一段残留的战斗收掉
+filterHit(30)                            -- 一记真伤害开场
+G_ticks = G_ticks + 6 * 1000
+filterHit(30)                            -- 6 秒后仍在打（本场共 60）
+heal(-1, hero2, 60, 61, 1)               -- 刚打完就来的自愈：不该切场
+expect("自愈不会提前切场", S().battle.active == true)
+G_ticks = G_ticks + 91 * 1000            -- 91 s 无伤害（只有自愈）
+heal(-1, hero2, 60, 61, 1)
+expect("周期自愈也能触发 90 s 切场", S().battle.active == false,
+	tostring(S().battle.active))
+expect("这一场照常进上一场",
+	(S().last["u11"] and S().last["u11"][IDX.fire] or 0) == 60,
+	tostring(S().last["u11"] and S().last["u11"][IDX.fire]))
+
+------------------------------------------------------------
+-- 12d) 引擎说「不在战斗」后只再等 BATTLE_QUIET（20 s），不必干等到 90 s
+------------------------------------------------------------
+gs.BATTLE_QUIET = 20
+filterHit(40)                            -- 开场
+G_ticks = G_ticks + 6 * 1000
+filterHit(30)                            -- 本场 70，持续 6 s
+G_song = 1                               -- ① 引擎仍说还在打（计数 > 0）
+G_ticks = G_ticks + 21 * 1000
+heal(-1, hero2, 60, 61, 1)
+expect("引擎说还在打：21 s 也不切场", S().battle.active == true)
+expect("引擎说还在打：上一场没被覆盖",
+	(S().last["u11"] and S().last["u11"][IDX.fire] or 0) == 60,
+	tostring(S().last["u11"] and S().last["u11"][IDX.fire]))
+G_song = 0
+G_enemy = 2                              -- ② 附近还有敌人
+G_ticks = G_ticks + 20 * 1000
+heal(-1, hero2, 60, 61, 1)
+expect("附近还有敌人：也不提前切场", S().battle.active == true)
+-- ③ 引擎清场。真实日志里 m_nBattleSongCounter 读成 **-45**，所以判据必须是「> 0 才算还在打」，
+--    写成「== 0 才算结束」会永远等不到提前切场（0.20.5 的 bug）
+G_enemy = 0
+G_song = -45
+G_ticks = G_ticks + 20 * 1000            -- idle = 61 s，仍在 90 s 兜底之前
+heal(-1, hero2, 60, 61, 1)
+expect("引擎清场（song=-45）后 20 s 就切场", S().battle.active == false,
+	tostring(S().battle.active))
+expect("提前切场照常进上一场",
+	(S().last["u11"] and S().last["u11"][IDX.fire] or 0) == 70,
+	tostring(S().last["u11"] and S().last["u11"][IDX.fire]))
+G_song, G_enemy = 0, 0
 
 ------------------------------------------------------------
 -- 13) 没有会话（主菜单/未进游戏）时 F9 不炸、不污染 loaded

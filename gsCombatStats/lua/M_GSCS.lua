@@ -17,7 +17,7 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.20.2"
+gscs.VERSION = "0.20.7"
 
 ------------------------------------------------------------
 -- 多语言取词
@@ -66,9 +66,13 @@ end
 gscs.DEBUG_DAMAGE = false   -- 每条伤害打一行（含 tick/sid/did）；调「最高单次」的分组窗口时临时打开
 gscs.DEBUG_TAKEN = false    -- 每条「队员承伤」打一行（承伤归类核对用）
 gscs.DEBUG_BATTLE = true    -- 战斗开始/结束各打一行
--- 干扰场过滤：1 秒 0 伤害这类「假战斗」不覆盖上一场（单位：秒 / 队伍总输出点数）
+-- 干扰场过滤：1 秒 0 伤害这类「假战斗」不覆盖上一场（单位：秒 / 队伍总输出点数）。
+-- 两条阈值是「或」的关系：**任一条满足就算真战斗**，两条都不满足才丢（2026-12-09 用户定）。
 gscs.BATTLE_MIN_SEC = 5
 gscs.BATTLE_MIN_DEALT = 50
+-- 引擎说「不在战斗」后，再静默这么多秒就切场，不必干等 90 s（0 = 关闭，退回只看 90 s）。
+-- 依据：IESDP 的 ActuallyInCombat() 就是「战斗计数 > 0」，引擎一清场它就立刻为假。
+gscs.BATTLE_QUIET = 20
 gscs.DEBUG_SPARK = false    -- 曲线诊断：true 时每 2 秒记一行「纵轴/最大值/峰值列/每列秒数/末列秒数」
 gscs.ACTIVATE_GATE = true   -- 运行期开闸：等价于把 CONCENTR.2DA 的 CHECK_MODE 写成 EEex-LuaFunction=...
 gscs.GATE_FUNC = "gsCombatStats_CheckConcentration"
@@ -800,13 +804,14 @@ local function endBattle(promote)
 			dirtyTags[tag] = true
 		end
 	end
-	-- 干扰场过滤：持续太短或队伍几乎没输出（如 1 秒 0 伤害）就不覆盖上一场。
+	-- 干扰场过滤：两条阈值是「或」的关系——够长 **或** 打得够多，任一条满足就算真战斗；
+	-- 只有「既太短又几乎没输出」（如 1 秒 0 伤害）才丢，不覆盖上一场。
 	if promote and battle.active then
 		local secs = math.max(0, battle.lastTick - battle.startTick) / TICKS_PER_SEC
 		local dealt = sumRows(cur) + sumRows(curSummonBy)
 		local minSec = gscs.BATTLE_MIN_SEC or 0
 		local minDealt = gscs.BATTLE_MIN_DEALT or 0
-		if secs < minSec or dealt < minDealt then
+		if secs < minSec and dealt < minDealt then
 			promote = false
 			if gscs.DEBUG_BATTLE then
 				note(string.format("[gscs] 丢弃干扰场：时长=%.1fs 输出=%d（阈值 %.0fs / %d）",
@@ -857,7 +862,26 @@ local function tickBattle(now, area)
 	end
 
 	local idle = now - battle.lastDamageTick
-	if idle <= BATTLE_GAP then return end
+	if idle <= BATTLE_GAP then
+		-- 引擎自己的战斗状态比「干等 90 秒」准（IESDP：ActuallyInCombat() = 战斗计数 > 0）：
+		-- 它已经说结束，就只再等一个短静默窗口，够收尾、又不会把撤退再打拆成两场。
+		local quiet = (gscs.BATTLE_QUIET or 0) * TICKS_PER_SEC
+		if quiet > 0 and idle >= quiet then
+			local song, enemy = engineCombatSignals()
+			-- 用「> 0 才算还在打」而不是「== 0 才算结束」：m_nBattleSongCounter 实测会读成负数
+			-- （日志里 `超时切场 idle=91140 song=-45 enemy=0`），引擎语义也是「计数 > 0」
+			-- （IESDP：ActuallyInCombat() = combat counter > 0）。写成 == 0 会永远等不到。
+			if song <= 0 and enemy <= 0 then
+				if gscs.DEBUG_BATTLE then
+					note(string.format(
+						"[gscs] 引擎已判定战斗结束 idle=%.0fs（静默窗口 %.0fs）song=%d enemy=%d → 提前切场",
+						idle / TICKS_PER_SEC, quiet / TICKS_PER_SEC, song, enemy))
+				end
+				endBattle(true)
+			end
+		end
+		return
+	end
 
 	if idle > BATTLE_MAX_IDLE then
 		endBattle(true)    -- 硬上限：不管引擎怎么说，都切场
@@ -1640,6 +1664,10 @@ function gsCombatStats_HealDone(targetSprite)
 	-- 就只能等「下一次真实伤害」才发现换了档 —— 读档后按 F8 会看到一片 0。
 	local now = nowTicks()
 	syncSession(now)
+	-- 切场判定也在这里跑一次当心跳：场上周期自愈每 1–2 秒一条（实测日志如此），
+	-- 以前 tickBattle 只挂在「队员相关伤害」和 F9 上，一旦打完后再没有伤害事件，
+	-- 战斗状态就一直挂着（实测挂了 6 分钟、直到关游戏），90 s / 5 min 两个阈值都形同虚设。
+	tickBattle(now, areaResref())
 
 	-- srcId <= 0 = effect 根本没有来源（再生类周期自愈，实测 srcType=0/srcRes=[]/amtIn=1）。
 	-- 它既不是「谁提供的治疗」，也不该算「被谁治疗」，单独计数，只写日志。
