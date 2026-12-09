@@ -816,6 +816,10 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 �
   - `m_nBattleSongCounter`：`CombatCounter` 触发器读的那个计数（每次攻击刷新、逐渐递减）；
   - `m_nEnemyCountLast` / `m_nEnemyCountWork`：引擎给战斗音乐用的附近敌人数。
   任一个 > 0 就续场；连续 5 min 没有有效伤害则无视信号强制切场，避免有敌对 NPC 在场时永不结束。
+- **干扰场过滤**（2026-12-09）：切场时若本场**持续 < 5 s** 或**队伍总输出 < 50**（含召唤物，
+  只算输出、不算承伤/治疗），按「丢场」处理，不覆盖上一场——典型是 1 秒 0 伤害的误报。
+  阈值是 `gscs.BATTLE_MIN_SEC` / `gscs.BATTLE_MIN_DEALT`，DEBUG 日志会打
+  `丢弃干扰场：时长=… 输出=…`；桩测 `stage1_smoke` 的 12b 段单独覆盖这三条路径。
 - 区域用 `EEex_Area_GetVisible().m_resref:get()` 比较，换图立即 `endBattle(false)`（丢弃）；
 - 超时结束是**惰性**的：EEex 没有每 tick 监听器，所以「上一场」会在下一条伤害事件
   （或按 F9 快照）时才正式切换；面板每次打开前也应先跑一次同样的超时检查；

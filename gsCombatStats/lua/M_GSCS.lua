@@ -66,6 +66,9 @@ end
 gscs.DEBUG_DAMAGE = false   -- 每条伤害打一行（含 tick/sid/did）；调「最高单次」的分组窗口时临时打开
 gscs.DEBUG_TAKEN = false    -- 每条「队员承伤」打一行（承伤归类核对用）
 gscs.DEBUG_BATTLE = true    -- 战斗开始/结束各打一行
+-- 干扰场过滤：1 秒 0 伤害这类「假战斗」不覆盖上一场（单位：秒 / 队伍总输出点数）
+gscs.BATTLE_MIN_SEC = 5
+gscs.BATTLE_MIN_DEALT = 50
 gscs.DEBUG_SPARK = false    -- 曲线诊断：true 时每 2 秒记一行「纵轴/最大值/峰值列/每列秒数/末列秒数」
 gscs.ACTIVATE_GATE = true   -- 运行期开闸：等价于把 CONCENTR.2DA 的 CHECK_MODE 写成 EEex-LuaFunction=...
 gscs.GATE_FUNC = "gsCombatStats_CheckConcentration"
@@ -772,6 +775,17 @@ local function startBattle(now, area)
 	end
 end
 
+-- 干扰场过滤用的求和：只算输出行（不含承伤/治疗）。
+local function sumRows(map)
+	local total = 0
+	if map then
+		for _, row in pairs(map) do
+			for i = 1, TYPE_COUNT do total = total + (row[i] or 0) end
+		end
+	end
+	return total
+end
+
 local function endBattle(promote)
 	if battle.active then absorbPeaks(battle.sec, battle.maxSec) end
 	-- 最高单次：先把还开着的那一次结算掉；本场的记录也要并进累计
@@ -784,6 +798,20 @@ local function endBattle(promote)
 			if r.s > a.s then a.s, a.st = r.s, r.st end
 			if r.g > a.g then a.g, a.gt = r.g, r.gt end
 			dirtyTags[tag] = true
+		end
+	end
+	-- 干扰场过滤：持续太短或队伍几乎没输出（如 1 秒 0 伤害）就不覆盖上一场。
+	if promote and battle.active then
+		local secs = math.max(0, battle.lastTick - battle.startTick) / TICKS_PER_SEC
+		local dealt = sumRows(cur) + sumRows(curSummonBy)
+		local minSec = gscs.BATTLE_MIN_SEC or 0
+		local minDealt = gscs.BATTLE_MIN_DEALT or 0
+		if secs < minSec or dealt < minDealt then
+			promote = false
+			if gscs.DEBUG_BATTLE then
+				note(string.format("[gscs] 丢弃干扰场：时长=%.1fs 输出=%d（阈值 %.0fs / %d）",
+					secs, dealt, minSec, minDealt))
+			end
 		end
 	end
 	if gscs.DEBUG_BATTLE and battle.active then

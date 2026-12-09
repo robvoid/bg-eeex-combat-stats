@@ -175,6 +175,8 @@ assert(listeners.ui, "应注册 UI 载入回调")
 listeners.ui()
 
 local gs = gsCombatStats
+-- 现有战斗边界用例默认关闭「干扰场过滤」（过滤逻辑另有 12b 专段单独打开）
+gs.BATTLE_MIN_SEC, gs.BATTLE_MIN_DEALT = 0, 0
 assert(gs.installed == true, "钩子未安装")
 assert(gs.gateActive == true, "闸门未打开")
 assert(gs.gameVersion == "2.7", "伤害钩子路径也应识别版本指纹，实际 " .. tostring(gs.gameVersion))
@@ -1266,6 +1268,50 @@ expect("帮助：英文条目", gsCombatStats_HelpText("views",1):find("Total") 
 gsCombatStats_ToggleHelp()
 G_lang = "zh_CN"
 for _, fn in ipairs(G_translationListeners) do fn() end
+
+------------------------------------------------------------
+-- 12b) 干扰场过滤：太短 / 输出太低不覆盖上一场
+------------------------------------------------------------
+gsCombatStats_SetView("acc")
+local eFilter
+local function filterHit(amt)
+	eFilter = makeSprite(-1, 100, "enemy")
+	hit(makeEffect({ flags = 8 * 65536, amt = amt }), hero0, eFilter, 100 - amt)
+end
+
+-- 先把可能还挂着的战斗按原规则收尾（阈值 0），再取「上一场」基线
+gs.BATTLE_MIN_SEC, gs.BATTLE_MIN_DEALT = 0, 0
+G_ticks = G_ticks + 100 * 1000
+filterHit(1)
+local prevLast = S().last["u11"] and S().last["u11"][IDX.fire] or nil
+
+-- 太短：1 秒内打 31 点，等 91 秒被下一次伤害切场 → 丢弃（不覆盖上一场）
+gs.BATTLE_MIN_SEC, gs.BATTLE_MIN_DEALT = 5, 50
+G_ticks = G_ticks + 1 * 1000
+filterHit(30)
+G_ticks = G_ticks + 91 * 1000
+filterHit(1)
+expect("干扰场：不足 5 秒不覆盖上一场",
+	(S().last["u11"] and S().last["u11"][IDX.fire] or nil) == prevLast,
+	tostring(S().last["u11"] and S().last["u11"][IDX.fire]))
+
+-- 输出太低：6 秒内只打 11 点 → 同样丢弃
+G_ticks = G_ticks + 6 * 1000
+filterHit(10)
+G_ticks = G_ticks + 91 * 1000
+filterHit(1)
+expect("干扰场：总输出 < 50 不覆盖上一场",
+	(S().last["u11"] and S().last["u11"][IDX.fire] or nil) == prevLast,
+	tostring(S().last["u11"] and S().last["u11"][IDX.fire]))
+
+-- 正常场：6 秒打 61 点 → 照常记入上一场
+G_ticks = G_ticks + 6 * 1000
+filterHit(60)
+G_ticks = G_ticks + 91 * 1000
+filterHit(1)
+expect("正常场照常记入上一场",
+	(S().last["u11"] and S().last["u11"][IDX.fire] or 0) == 61,
+	tostring(S().last["u11"] and S().last["u11"][IDX.fire]))
 
 ------------------------------------------------------------
 -- 13) 没有会话（主菜单/未进游戏）时 F9 不炸、不污染 loaded
