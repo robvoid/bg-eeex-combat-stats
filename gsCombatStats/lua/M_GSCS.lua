@@ -17,7 +17,7 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.20.7"
+gscs.VERSION = "0.20.9"
 
 ------------------------------------------------------------
 -- 多语言取词
@@ -72,7 +72,7 @@ gscs.BATTLE_MIN_SEC = 5
 gscs.BATTLE_MIN_DEALT = 50
 -- 引擎说「不在战斗」后，再静默这么多秒就切场，不必干等 90 s（0 = 关闭，退回只看 90 s）。
 -- 依据：IESDP 的 ActuallyInCombat() 就是「战斗计数 > 0」，引擎一清场它就立刻为假。
-gscs.BATTLE_QUIET = 20
+gscs.BATTLE_QUIET = 10
 gscs.DEBUG_SPARK = false    -- 曲线诊断：true 时每 2 秒记一行「纵轴/最大值/峰值列/每列秒数/末列秒数」
 gscs.ACTIVATE_GATE = true   -- 运行期开闸：等价于把 CONCENTR.2DA 的 CHECK_MODE 写成 EEex-LuaFunction=...
 gscs.GATE_FUNC = "gsCombatStats_CheckConcentration"
@@ -81,7 +81,8 @@ gscs.HEAL_EXIT_HOOK = true  -- 出口钩子：读 HP 差（入口→出口严格
 gscs.HEAL_HOOK_EXPERIMENTAL = true -- 实验开关：false 时完全不碰汇编
 gscs.HEAL_PROBE = true      -- 装钩子前先往 .text 的 0xCC 死区写一次，验证 JITAt 可用
 gscs.HEAL_ACCOUNT = true    -- 治疗入账（0.8.2 起默认开）：无来源的再生类自愈不入账
-gscs.DEBUG_HEAL = true      -- 每条治疗打一行（含来源 id / sourceType / resref）
+gscs.DEBUG_HEAL = true      -- 有实际回血的治疗打一行（含来源 id / sourceType / resref）；0 回血的噪声不写
+gscs.DEBUG_HOOK = false     -- 装治疗钩子的每一步细节（自检 / 签名 / 死区探针 / 入口出口地址）——默认只留「已安装」一行
 gscs.LOG_FILE = true        -- 关键步骤与 HL 同时写游戏目录的 gsCombatStats.log（崩溃后还在）
 
 ------------------------------------------------------------
@@ -262,7 +263,7 @@ local MAX_TAG = 8
 -- `m_gameTime × TIMER_UPDATES_PER_SECOND`，与实际不符；按 30 除会让时长放大 33 倍
 -- （所以出现过「上一场 3100 秒」，实际约 93 秒）。要换引擎版本时用日志的 `t=` 再校准一次。
 local TICKS_PER_SEC = 1000
-local BATTLE_GAP = 90 * TICKS_PER_SEC   -- 90 s 无伤害才考虑结束
+local BATTLE_GAP = 45 * TICKS_PER_SEC   -- 45 s 无伤害且引擎也说结束，才考虑切场（兜底阈值）
 local BATTLE_MAX_IDLE = 300 * TICKS_PER_SEC -- 5 min：引擎一直说「还在打」时的硬上限
 local BATTLE_MAX_SEC = 3600   -- 曲线秒桶的上限（1 秒 1 桶，够一场 1 小时）
                               -- 0.14.3 及以前是 300：超过 5 分钟的伤害全被夹进同一秒，
@@ -1612,14 +1613,7 @@ function gsCombatStats_HealStart(effect, targetSprite)
 		srcId = srcId, srcType = srcType, res = res, amt = amt }
 	-- 只装入口时没有出口来配对，这里限个长度防止无限增长
 	if #healStack > 64 then healStack = {} end
-
-	if gscs.DEBUG_HEAL then
-		local line = string.format(
-			"[gscs] HL-IN t=%d hp=%d max=%d srcId=%d srcType=%d srcRes=[%s] amtIn=%d dstSlot=%d tid=%d",
-			nowTicks(), hp, maxHp, srcId, srcType, res, amt, slotOf(targetSprite), tid)
-		print(line)
-		fileLog(line)
-	end
+	-- 入口不再单独打一行（HL-IN）：出口那行已经带 hp 前→后 / 来源 / tid，信息更全。
 end
 
 function gsCombatStats_HealDone(targetSprite)
@@ -1648,7 +1642,9 @@ function gsCombatStats_HealDone(targetSprite)
 	local healed = hpNow - rec.hp
 	healCounters.events = healCounters.events + 1
 
-	if gscs.DEBUG_HEAL then
+	-- 0 回血的（再生类周期自愈、满血时的群疗）不写日志：这类事件场上 1–2 秒一条，
+	-- 只会在文件里刷噪声；真正入账的 healed ~= 0 才留一行。
+	if gscs.DEBUG_HEAL and healed ~= 0 then
 		local sp = spriteById(rec.srcId)
 		local line = string.format(
 			"[gscs] HL #%d hp=%d->%d max=%d healed=%d srcId=%d srcSlot=%d srcType=%d srcRes=[%s] amtIn=%d dstSlot=%d tid=%d",
@@ -1712,7 +1708,7 @@ local function withCodeProtection(what, fn)
 end
 
 local function installHealEntry(addr)
-	note("[gscs] 治疗钩子：装入口桩…")
+	if gscs.DEBUG_HOOK then note("[gscs] 治疗钩子：装入口桩…") end
 	withCodeProtection("入口", function()
 		EEex_HookAfterRestoreWithLabels(addr, 0, HEAL_ENTRY_SIZE, HEAL_ENTRY_SIZE, {},
 			EEex_FlattenTable({
@@ -1738,11 +1734,11 @@ local function installHealEntry(addr)
 				]]},
 			}))
 	end)
-	note("[gscs] 治疗钩子：入口 ok @" .. healAddrText(addr))
+	if gscs.DEBUG_HOOK then note("[gscs] 治疗钩子：入口 ok @" .. healAddrText(addr)) end
 end
 
 local function installHealExit(addr)
-	note("[gscs] 治疗钩子：装出口桩…")
+	if gscs.DEBUG_HOOK then note("[gscs] 治疗钩子：装出口桩…") end
 	withCodeProtection("出口", function()
 		EEex_HookAfterRestoreWithLabels(addr, 0, HEAL_EXIT_SIZE, HEAL_EXIT_SIZE, {},
 			EEex_FlattenTable({
@@ -1762,7 +1758,7 @@ local function installHealExit(addr)
 				]]},
 			}))
 	end)
-	note("[gscs] 治疗钩子：出口 ok @" .. healAddrText(addr))
+	if gscs.DEBUG_HOOK then note("[gscs] 治疗钩子：出口 ok @" .. healAddrText(addr)) end
 end
 
 local function bytesHex(addr, count)
@@ -1787,10 +1783,12 @@ local function installHealHook()
 		return
 	end
 
-	note("[gscs] 治疗钩子：代码保护开关 API="
-		.. tostring(type(EEex_DisableCodeProtection) == "function" and type(EEex_EnableCodeProtection) == "function"))
+	if gscs.DEBUG_HOOK then
+		note("[gscs] 治疗钩子：代码保护开关 API="
+			.. tostring(type(EEex_DisableCodeProtection) == "function" and type(EEex_EnableCodeProtection) == "function"))
 
-	note("[gscs] 治疗钩子：JIT 自检…")
+		note("[gscs] 治疗钩子：JIT 自检…")
+	end
 	-- 注意：EEex_FlattenTable 只拍平一层，JITNear/JITAt 都只吃「字符串/数字」元素；
 	-- 多套一层 {{...}} 会报 "Unexpected type encountered during JIT at index N: table"。
 	local okJ, probe = pcall(EEex_JITNear, { "ret #ENDL" })
@@ -1798,9 +1796,9 @@ local function installHealHook()
 		note("[gscs] 治疗钩子：JIT 自检失败：" .. tostring(probe))
 		return
 	end
-	note("[gscs] 治疗钩子：JIT 自检 ok @" .. healAddrText(probe))
+	if gscs.DEBUG_HOOK then note("[gscs] 治疗钩子：JIT 自检 ok @" .. healAddrText(probe)) end
 
-	note("[gscs] 治疗钩子：核对字节签名…")
+	if gscs.DEBUG_HOOK then note("[gscs] 治疗钩子：核对字节签名…") end
 	-- 先用 EEex 的 label 指纹认版本，认不出来再按签名挨个试。
 	-- 两条路最后都要过签名校验，所以认错版本也不会打错地址。
 	local ver = gscs.gameVersion or detectVersionByLabel()
@@ -1811,7 +1809,7 @@ local function installHealHook()
 	else
 		candidates = { HEAL_TARGETS["2.7"], HEAL_TARGETS["2.6"] }
 	end
-	note("[gscs] 治疗钩子：版本指纹=" .. tostring(ver or "未识别"))
+	if gscs.DEBUG_HOOK then note("[gscs] 治疗钩子：版本指纹=" .. tostring(ver or "未识别")) end
 
 	local target
 	for _, t in ipairs(candidates) do
@@ -1827,6 +1825,7 @@ local function installHealHook()
 
 	-- 诊断：往该版本登记的死区（16 字节 0xCC）写一次，验证「关掉代码保护后 JITAt 能不能写 .text」。
 	-- 先逐字节确认是 0xCC 再写：地址表只覆盖已知构建，别的版本不能盲写。
+	-- 探针本身照常跑（失败也只提示、不阻断），过程日志受 DEBUG_HOOK 控制。
 	if gscs.HEAL_PROBE then
 		local zone = target.probe
 		local clean, badAt = zone ~= nil, -1
@@ -1840,23 +1839,25 @@ local function installHealHook()
 			end
 		end
 		if not zone then
-			note("[gscs] 治疗钩子：该版本没登记死区，跳过探针")
+			if gscs.DEBUG_HOOK then note("[gscs] 治疗钩子：该版本没登记死区，跳过探针") end
 		elseif not clean then
-			note(string.format("[gscs] 治疗钩子：跳过探针（死区 +%d 不是 0xCC），继续装钩子", badAt))
+			if gscs.DEBUG_HOOK then
+				note(string.format("[gscs] 治疗钩子：跳过探针（死区 +%d 不是 0xCC），继续装钩子", badAt))
+			end
 		else
-			note("[gscs] 治疗钩子：试写死区 @" .. healAddrText(zone) .. "…")
+			if gscs.DEBUG_HOOK then note("[gscs] 治疗钩子：试写死区 @" .. healAddrText(zone) .. "…") end
 			local okP, errP = pcall(withCodeProtection, "死区", function()
 				EEex_JITAt(zone, { "jmp short " .. EEex_JITNear({ "ret #ENDL" }) })
 			end)
 			if okP then
-				note("[gscs] 治疗钩子：死区写入 ok：" .. bytesHex(zone, 8))
+				if gscs.DEBUG_HOOK then note("[gscs] 治疗钩子：死区写入 ok：" .. bytesHex(zone, 8)) end
 			else
 				note("[gscs] 治疗钩子：死区写入失败（继续装钩子）：" .. tostring(errP))
 			end
 		end
 	end
 
-	note("[gscs] 治疗钩子：装入口 " .. target.name .. " @" .. healAddrText(target.entry))
+	if gscs.DEBUG_HOOK then note("[gscs] 治疗钩子：装入口 " .. target.name .. " @" .. healAddrText(target.entry)) end
 	local ok1, err1 = pcall(installHealEntry, target.entry)
 	if not ok1 then
 		note("[gscs] 治疗入口钩子安装失败：" .. tostring(err1))
@@ -1864,7 +1865,7 @@ local function installHealHook()
 	end
 
 	if gscs.HEAL_EXIT_HOOK then
-		note("[gscs] 治疗钩子：装出口 @" .. healAddrText(target.exit))
+		if gscs.DEBUG_HOOK then note("[gscs] 治疗钩子：装出口 @" .. healAddrText(target.exit)) end
 		local ok2, err2 = pcall(installHealExit, target.exit)
 		if not ok2 then
 			note("[gscs] 治疗出口钩子安装失败：" .. tostring(err2))
@@ -3152,28 +3153,14 @@ function gsCombatStats_Dump()
 		counters.events, healCounters.events, healCounters.self, counters.battles, counters.sessionTotal, song, enemy,
 		battle.active and "进行中" or "无"))
 
-	-- 队伍身份：tag 是记账维度（EEex UUID），pidx/cidx 都会随换位变化。
+	-- 队伍身份：tag 是记账维度（EEex UUID）。cidx / resref / uuid 原值只用于排查换位问题，
+	-- 面板与日志都用不到，这里只留 pidx + tag + 名字（一行一个人）。
 	print(string.format(
-		"[gscs] === 队伍身份 人数=%d（pidx 头像序 / cidx 队伍序会变；记账按 tag = EEex UUID）===",
+		"[gscs] === 队伍身份 人数=%d（pidx 头像序；记账按 tag = EEex UUID）===",
 		#infos))
 	for _, info in ipairs(infos) do
-		local cidx = -2
-		local okC, c = pcall(EEex_Sprite_GetCharacterIndex, info.sprite)
-		if okC and type(c) == "number" then cidx = c end
-
-		local uuid = uuidOf(info.sprite)
-		local uuidText = "-"
-		if uuid then
-			local okH, hex = pcall(EEex_ToHex, uuid, 16)
-			if okH and type(hex) == "string" then
-				uuidText = hex
-			else
-				uuidText = string.format("%.0f", uuid)
-			end
-		end
-
-		print(string.format("[gscs] pidx=%d cidx=%d resref=[%s] tag=%s name=[%s] uuid=%s",
-			info.slot, cidx, resrefOf(info.sprite), info.tag, displayNameOf(info.sprite), uuidText))
+		print(string.format("[gscs] pidx=%d tag=%s name=[%s]",
+			info.slot, info.tag, displayNameOf(info.sprite)))
 	end
 
 	print("[gscs] === 累计（存档，含此前所有战斗）type_count=" .. TYPE_COUNT .. " ===")
@@ -3188,16 +3175,11 @@ function gsCombatStats_Dump()
 	print("[gscs] === 本场 tick=" .. battle.lastTick .. " events=" .. battle.events .. " ===")
 	for _, line in ipairs(fmtMemberRows(cur, infos)) do print("[gscs] " .. line) end
 	print("[gscs] " .. fmtSummonLine(curSummon, curSummonBy, infos))
-	for _, line in ipairs(MX.hit.fmtRows(infos, MX.cur)) do print("[gscs] " .. line) end
-	print("[gscs] 承伤:")
-	for _, line in ipairs(fmtDefenseRows(infos, curTaken, curHeal, curHealRecv, curTakenSummon)) do print("[gscs] " .. line) end
+	-- 本场 / 上一场只打输出明细；最高单次与承伤明细看累计那段就够了（省一半篇幅）
 
 	print("[gscs] === 上一场 ===")
 	for _, line in ipairs(fmtMemberRows(last, infos)) do print("[gscs] " .. line) end
 	print("[gscs] " .. fmtSummonLine(lastSummon, lastSummonBy, infos))
-	for _, line in ipairs(MX.hit.fmtRows(infos, MX.last)) do print("[gscs] " .. line) end
-	print("[gscs] 承伤:")
-	for _, line in ipairs(fmtDefenseRows(infos, lastTaken, lastHeal, lastHealRecv, lastTakenSummon)) do print("[gscs] " .. line) end
 end
 
 ------------------------------------------------------------

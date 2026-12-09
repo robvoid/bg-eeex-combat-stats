@@ -427,13 +427,13 @@ expect("累计 61", S().acc["u11"][IDX.fire] == 61, tostring(S().acc["u11"][IDX.
 -- 6d) 时长 = 引擎时钟跨度：走位 / 等 AI / 追 BOSS 都算，只有引擎暂停（m_gameTime 停走）不算
 ------------------------------------------------------------
 local spanStart = S().battle.startTick
-G_ticks = G_ticks + 60000                     -- 60 秒没有伤害（走位、绕圈）
+G_ticks = G_ticks + 30000                     -- 30 秒没有伤害（走位、绕圈）——低于 45 s 兜底门槛
 local enemy6d = makeSprite(-1, 100, "enemy")
 hit(makeEffect({ flags = 8 * 65536, amt = 2 }), hero0, enemy6d, 98)
 G_ticks = G_ticks + 3000                       -- 再 3 秒
 hit(makeEffect({ flags = 8 * 65536, amt = 2 }), hero0, enemy6d, 98)
-expect("时长按引擎时钟跨度（63 秒全算）",
-	S().battle.lastTick - spanStart == 63000, tostring(S().battle.lastTick - spanStart))
+expect("时长按引擎时钟跨度（33 秒全算）",
+	S().battle.lastTick - spanStart == 33000, tostring(S().battle.lastTick - spanStart))
 
 GLOBALS["gsdmg_u11_" .. IDX.fire] = 999   -- 模拟“另一份存档”的累计
 G_ticks = 0                              -- 时间倒退 → 读档
@@ -607,10 +607,9 @@ expect("快照含会话行", has("本次会话"))
 expect("快照含 pure", has("pure=4"))
 expect("快照含召唤物", has("召唤物合计"))
 expect("快照含队伍人数", has("队伍身份 人数=3"))
-expect("快照含第一人 tag", has("resref=[CHARBASE] tag=u11"))
-expect("快照含第一人名字", has("name=[贾希拉]"))
-expect("快照含 uuid", has("uuid=11"))
-expect("快照含第二人", has("pidx=1 cidx=1 resref=[CHARBASE] tag=u13"))
+expect("快照含第一人 tag 与名字", has("pidx=0 tag=u11 name=[贾希拉]"))
+expect("快照含第二人", has("pidx=1 tag=u13"))
+expect("快照不再打 cidx/resref/uuid", not has("uuid=") and not has("resref=[CHARBASE]"))
 expect("快照含累计行", has("slot0 tag=u11: fire=1023"))
 expect("快照含承伤标题", has("承伤（phys=物理"))
 expect("快照含承伤数值", has("slot1 tag=u13: phys=12 magic=9"))
@@ -1338,31 +1337,31 @@ expect("这一场照常进上一场",
 	tostring(S().last["u11"] and S().last["u11"][IDX.fire]))
 
 ------------------------------------------------------------
--- 12d) 引擎说「不在战斗」后只再等 BATTLE_QUIET（20 s），不必干等到 90 s
+-- 12d) 引擎说「不在战斗」后只再等 BATTLE_QUIET（10 s），不必干等到 45 s 兜底
 ------------------------------------------------------------
-gs.BATTLE_QUIET = 20
+gs.BATTLE_QUIET = 10
 filterHit(40)                            -- 开场
 G_ticks = G_ticks + 6 * 1000
 filterHit(30)                            -- 本场 70，持续 6 s
 G_song = 1                               -- ① 引擎仍说还在打（计数 > 0）
-G_ticks = G_ticks + 21 * 1000
+G_ticks = G_ticks + 11 * 1000
 heal(-1, hero2, 60, 61, 1)
-expect("引擎说还在打：21 s 也不切场", S().battle.active == true)
+expect("引擎说还在打：11 s 也不切场", S().battle.active == true)
 expect("引擎说还在打：上一场没被覆盖",
 	(S().last["u11"] and S().last["u11"][IDX.fire] or 0) == 60,
 	tostring(S().last["u11"] and S().last["u11"][IDX.fire]))
 G_song = 0
 G_enemy = 2                              -- ② 附近还有敌人
-G_ticks = G_ticks + 20 * 1000
+G_ticks = G_ticks + 10 * 1000
 heal(-1, hero2, 60, 61, 1)
 expect("附近还有敌人：也不提前切场", S().battle.active == true)
 -- ③ 引擎清场。真实日志里 m_nBattleSongCounter 读成 **-45**，所以判据必须是「> 0 才算还在打」，
 --    写成「== 0 才算结束」会永远等不到提前切场（0.20.5 的 bug）
 G_enemy = 0
 G_song = -45
-G_ticks = G_ticks + 20 * 1000            -- idle = 61 s，仍在 90 s 兜底之前
+G_ticks = G_ticks + 10 * 1000            -- idle = 31 s，仍在 45 s 兜底之前
 heal(-1, hero2, 60, 61, 1)
-expect("引擎清场（song=-45）后 20 s 就切场", S().battle.active == false,
+expect("引擎清场（song=-45）后 10 s 就切场", S().battle.active == false,
 	tostring(S().battle.active))
 expect("提前切场照常进上一场",
 	(S().last["u11"] and S().last["u11"][IDX.fire] or 0) == 70,
@@ -1391,6 +1390,27 @@ heal(-1, hero2, 60, 61, 1)                -- srcId=-1：周期自愈，不记账
 expect("无来源自愈也会触发会话重读", G_reads.ver > verReads,
 	tostring(G_reads.ver) .. " vs " .. tostring(verReads))
 expect("补读后 loaded 复位为 true", S().meta.loaded == true)
+
+------------------------------------------------------------
+-- 15) 日志减噪：0 回血的事件（再生自愈 / 满血群疗）不写 HL 行，入口也不再打 HL-IN
+------------------------------------------------------------
+local function countLog(needle)
+	local n = 0
+	for _, line in ipairs(output) do
+		if line:find(needle, 1, true) then n = n + 1 end
+	end
+	return n
+end
+gs.DEBUG_HEAL = true                      -- 前面为了少刷屏关掉了，这一节单独打开
+local hlBefore = countLog("HL #")
+heal(-1, hero2, 60, 60, 1)                -- 0 回血：不该留日志
+expect("0 回血不写 HL 行", countLog("HL #") == hlBefore,
+	tostring(countLog("HL #")) .. " vs " .. tostring(hlBefore))
+heal(-1, hero2, 60, 65, 1)                -- 有回血：照常一行
+expect("有回血照常写 HL 行", countLog("HL #") == hlBefore + 1,
+	tostring(countLog("HL #")) .. " vs " .. tostring(hlBefore + 1))
+expect("不再打 HL-IN 入口行", countLog("HL-IN") == 0, tostring(countLog("HL-IN")))
+gs.DEBUG_HEAL = false
 
 ------------------------------------------------------------
 -- 结果
