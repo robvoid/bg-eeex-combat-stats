@@ -1,5 +1,7 @@
 # gsCombatStats — 战斗伤害统计 & 超模伤害平衡
 
+简体中文 ｜ [English](README_EN.md)
+
 给《博德之门 II：增强版》/ EET 用的 EEex 插件。两个组件，可以只装其中一个：
 
 - **组件 1 · 战斗伤害统计**：队伍每个人打了多少、挨了多少、治了多少，实时面板（**F8**）+ 存档内
@@ -48,7 +50,8 @@ F10、F11 没有被本 mod 占用。
 ### 面板长什么样
 
 一行一个队员，四列：
-     <img src="docs/screenshot_panel.png" width="760" alt="统计面板"> -
+
+<img src="docs/screenshot_panel.png" width="760" alt="统计面板：累计视图">
 
 | 列 | 内容 |
 |---|---|
@@ -75,10 +78,8 @@ F10、F11 没有被本 mod 占用。
 - **曲线里点图例**：只显示那一个人；再点一次取消。图上每个格子按柱高从高到低叠，矮的压在上面，
   所以一列里每个人都能看到一截。
 
-  <img src=docs/screenshot_graph.png >
+  <img src="docs/screenshot_graph.png" width="760" alt="DPR 曲线视图">
 
-  
-  
 - **右下角 `?`**：帮助页，左侧四个子项（视图 / 操作 / 数据定义 / 口径），点哪项看哪段。
 
 ### 数字怎么读
