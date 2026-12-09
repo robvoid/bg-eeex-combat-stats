@@ -16,7 +16,7 @@
 // view.last
 @212 = ~Prev~
 // view.type
-@213 = ~Types~
+@213 = ~Detail~
 // view.graph
 @214 = ~Graph~
 
@@ -34,17 +34,19 @@
 @225 = ~Next ▶~
 // col.value
 @226 = ~Value~
+// col.type
+@227 = ~Type~
 
 // title.cur
-@230 = ~%s · %ds · DPR peak %s avg %s · hit %s~
+@230 = ~%s · %ds · DPR peak %s avg %s · best hit %s~
 // title.last
-@231 = ~%s · %ds · DPR peak %s avg %s · hit %s~
+@231 = ~%s · %ds · DPR peak %s avg %s · best hit %s~
 // title.acc
-@232 = ~%s · team best DPR %s · hit %s~
+@232 = ~%s · team best DPR %s · best hit %s~
 // title.type
-@233 = ~%s · %s (%d/%d) · DPR %s · hit %s~
+@233 = ~%s · %s (%d/%d) · DPR %s · best hit %s~
 // title.graph
-@234 = ~%s · peak %s avg %s · %ds/col · hit %s~
+@234 = ~%s · peak %s avg %s · %ds/col · best hit %s~
 // title.no_battle
 @235 = ~%s · no combat~
 
@@ -102,7 +104,7 @@
 // help.views.3
 @304 = ~Previous: last fight (memory only).~
 // help.views.4
-@305 = ~Types: member mix, top 6 + rest.~
+@305 = ~Detail: member mix, top 6 + rest.~
 // help.views.5
 @306 = ~Graph: 6 lines in one chart, one scale.~
 // help.h.controls
@@ -110,9 +112,9 @@
 // help.controls.1
 @308 = ~Click a header to sort.~
 // help.controls.2
-@309 = ~Click a member row for type detail.~
+@309 = ~Click a member row for detail.~
 // help.controls.3
-@310 = ~In Types, ◀ ▶ switch members.~
+@310 = ~In Detail, ◀ ▶ switch members.~
 // help.controls.4
 @311 = ~F8 panel; F9 dump; ? this page.~
 // help.controls.5

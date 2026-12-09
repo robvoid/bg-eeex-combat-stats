@@ -895,7 +895,7 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 �
 | DPR | 每秒一个桶（`Infinity_GetGameTicks()` 实测是毫秒，`TICKS_PER_SEC=1000`；暂停停走）；峰 = 6 秒窗口（`ROUND_SEC=6`）和，不满一轮按整场算；均 = 总输出 ÷ 轮数；累计不显示 |
 | 最高单次 | 0.19.0：一次攻击 / 一次施法的最大伤害，标题行 `单次 247(穿刺)`。**同 tick 的 effect = 一次**（2026-12-08 用 400 条日志校准：一次挥砍的钝击 29 + 酸/火/冷各 1 全在同一 tick，206 组正好装下 400 条）；多段法术再按 `srcType==1` + 同 `srcRes` + 间隔 ≤300ms 串联（魔法飞弹 8×3 = 24）。**不能用 250ms 时间窗口**——双持两下只隔 60ms，并起来会把峰值从 247 抬到 275。数值取出口 `m_effectAmount`（含溢出），与总量口径（HP 差）有意不同；AoE 记单体最大 + 群体合计两个；主类型 = 这一次里绝对值最大的类型。键是来源生物 `m_id`（主人与召唤物不并），落盘 `gsdmg_ms/mt/mg/gt<tag>` + 同名全队键 |
 | 曲线 | 0.14.0 起不再注入 template 柱：`.menu` 里 **96 个单行 label**（6 人 × 16 行，行距 9px 贴着 10pt 块字符的实际字高），各自 `text lua` + `text color`；60 列自适应秒数，共用纵轴 + X/Y 刻度 + 图例。运行期零 `SetArea`。**0.18.0 曾分上下两幅各 3 人，2026-12-07 用户否掉，0.18.3 回到单幅（16 行 × 8 档 = 127 档共用一套坐标系）；图例点选 = 只画选中的那几条，纵轴按可见集合重算。0.18.4 起每列从基线（0）填到数值（柱状，柱顶=值）；0.18.5 起列值 = 这一列末尾往前 6 秒的伤害和，与「峰/均」同口径，曲线最高点就是峰；**0.18.6 起一列按柱高从高到低叠（先算 `owner[r][c]`，同格归这一列最矮的那个系列），最矮的压在最上面，不再被最高的整列吃掉；本场 0 输出的人不参与绘制**；0.19.1 起字形改由「这一列最高的那根填到这一格哪儿」决定——整格填满画 `█`、分数块只留在某列柱顶（以前矮的柱顶用 `▄`/`▁` 会把别人整格抠成黑缝，最矮那条只到 0–6 档时正好抢走基线那格，整行成一条细线，看着像下方空着）；**0.20.1 起空列从 ASCII 空格换成 `U+3000` 全角空格**（中文 TTF 里空格只有 0.5em、块字符 1em，每行会按空格数各自压缩 → 行间错位、柱子中间出现竖向黑缝，这才是「黑色空洞」的主因），横轴 3 个刻度也改成「共用一个 `area 196 391 660 18` + 左对齐 + 1em 空白顶到列上」，曲线 label 宽 614 → 660 防折行 |
-| 多语言 | `lang/*/ui.tra` + `lang/ui_keys.tsv` 是翻译源；构建期由 `scripts/build_gscs_i18n.py` 编成 `lua/M_GSCSZ.lua`（zh_CN）/ `M_GSCSE.lua`（en_US）。文件名必须 ≤8 字符——引擎的 M_ 自动加载是 `Infinity_GetFilesOfType("lua")` + `Infinity_DoFile`，按 resref 走，长名字会被截断。运行期两份表都随包，按 `Infinity_GetINIString("Language","Text")` 选，缺 key 回退另一语言；不依赖 io |
+| 多语言 | `lang/*/ui.tra` + `lang/ui_keys.tsv` 是翻译源；构建期由 `scripts/build_gscs_i18n.py` 编成 `lua/M_GSCSZH.lua`（zh_CN）/ `M_GSCSEN.lua`（en_US），即 `M_GSCS` + 2 位语言代码。文件名必须 ≤8 字符——引擎的 M_ 自动加载是 `Infinity_GetFilesOfType("lua")` + `Infinity_DoFile`，按 resref 走，长名字会被截断。运行期两份表都随包，按 `Infinity_GetINIString("Language","Text")` 选，缺 key 回退另一语言；不依赖 io |
 | 帮助页 | `view == "help"` 的第六视图（不进 `VIEW_SET`），右下 `?` 开关；help 下表格/曲线函数返回空串。**0.20.0 起一页一段**：左侧 4 个可点子项（视图/操作/数据定义/口径，15pt，选中 `▼` 其余 `▶`，`enabled "gsCombatStats_HelpVis()"` 只在帮助页存在、因此必须声明在队员行之后）、右侧段标题 17pt + 正文 16pt 共 8 行（最长的一段），`?` 放大到 20pt / `800 432 44 28`。正文元素仍写在列头之前，否则会挡表格 |
 | **会话结束** | 三层：① 挂 `WORLD_ACTIONBAR` 的 `onClose`（`EEex_Menu_Find` + `Get/SetItemFunction`，先收面板再调原回调）——HUD 一收就跟着收，最早；② `EEex_GameState_AddDestroyedListener` 里 `Infinity_PopMenu` 兜底；③ `EEex_GameState_AddInitializedListener` 清新会话脏栈。面板函数在 `meta.loaded == false` 时不碰任何引擎对象 |
 
@@ -960,7 +960,7 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 �
 
 - 翻译源：`lang/ui_keys.tsv`（id / key / args / maxpx / pt）+ `lang/<weidu>/ui.tra`
   （`@id = ~文本~`，单行）。构建脚本 `scripts/build_gscs_i18n.py` 生成
-  `lua/M_GSCSZ.lua` / `M_GSCSE.lua`（`GSCS_L10N_TABLES[lang] = {key=text}`）。
+  `lua/M_GSCSZH.lua` / `M_GSCSEN.lua`（`GSCS_L10N_TABLES[lang] = {key=text}`）。
   文件名必须 ≤8 字符（resref），否则 `Infinity_DoFile` 加载不到；两个长名字还会撞成同一个 resref。
   生成物提交进仓库、**不要手改**；`scripts/check_gscs_i18n.py` 校验过期、key 对齐、
   `%s`/`%d` 占位符、代码/菜单引用与宽度预算（CJK 1.0em / 拉丁 0.7em）。
@@ -1016,9 +1016,10 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 �
 > - R3：`cap = min(NERF_ABS_CAP, NERF_HP_FACTOR × 目标最大HP)`，两值任一为 0 时用另一个；
 >   先缩 `m_numDice = floor(max(0, cap-数值)/骰面)`，再 `m_effectAmount = min(数值, cap)`。
 > - R4：`NERF_DRYRUN` 时返回「会改成什么」但只累加计数（`gscs.nerfCounters`），不写 effect。
-> - 白名单在 `install()` 里读一次：优先 `EEex_Resource_Load2DA("gsdmg_allow")` +
+> - 白名单在 `install()` 里读一次：优先 `EEex_Resource_Load2DA("GSDMG_OK")` +
 >   `getAtPoint(0,y)`（不依赖 io，走引擎的 override 优先级）；API 不可用才退回读
->   `override/gsdmg_allow.2da` 文本；两者都没有就是空表（不阻断安装）。`gscs.allowVia` 记录来源。
+>   `override/gsdmg_ok.2da` 文本；两者都没有就是空表（不阻断安装）。`gscs.allowVia` 记录来源。
+>   文件名必须 ≤8 字符（resref 上限），所以用 `gsdmg_ok` 而不是 `gsdmg_allow`。
 >
 > 桩测 `tests/stage2_smoke.lua`（63 条断言）覆盖：白名单大小写/截断、范围外、基础武器跳过 R3、
 > 绝对/相对上限、缩骰数、`room` 为负、百分比归一与系数、`mode 4` 不归一、纯骰子伤害、
@@ -1040,7 +1041,7 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 �
 
 ### 3.2 白名单，以及「基础武器伤害」怎么摘出去
 
-白名单放 **2DA**（例如 `gsdmg_allow.2da`：一列 resref），安装时 `COPY`，其它 mod 可以 `APPEND`。
+白名单放 **2DA**（例如 `gsdmg_ok.2da`：一列 resref；名字必须 ≤8 字符），安装时 `COPY`，其它 mod 可以 `APPEND`。
 Lua 启动时读一次进哈希表，事件里只做 O(1) 查表。
 读取顺序：`EEex_Resource_Load2DA`（引擎资源管理器，override 优先、不依赖 io）→
 io 文本解析（老 EEex 兜底）→ 空表 + 警告；日志里会打来源（`来源=eeex/io/none`）。
@@ -1140,7 +1141,7 @@ end
 | 1 | Part 1 统计本体：队员×15 类累计 + 承伤两桶 + 召唤物 + 本场 + 上一场 + 落盘 | 统计可用（面板留到 1.5） |
 | 1.5 | 面板（累计 / 上一场 / 拦截三页） | 0.18.3 单页**五视图 + 帮助页**：排序 / 类型下钻 / DPR 峰值·平均 / 历史最高 DPR / **分人曲线（单幅 87 档 + 图例点选）** / 中英双语（F8）；tooltip / 拦截页未做 |
 | 1.6 | 治疗（提供者 2 桶 + 被治疗，见 2.2.2） | 汇编钩子已装；0.8.2 起默认入账（`HEAL_ACCOUNT=true`），无来源的再生类自愈只计数不入账 |
-| 2 | Part 2 **观察模式**：只记录「会削成什么」 | 0.11.0 出**判定层**（`gsCombatStats_NerfClassify` + `gsdmg_allow.2da`），默认 `NERF_ENABLED=false`；桩测 `stage2_smoke` 覆盖 |
+| 2 | Part 2 **观察模式**：只记录「会削成什么」 | 0.11.0 出**判定层**（`gsCombatStats_NerfClassify` + `gsdmg_ok.2da`），默认 `NERF_ENABLED=false`；桩测 `stage2_smoke` 覆盖 |
 | 3 | Part 2 真削：R1 白名单 + R2 归一 + R3 上限 | 判定层已就绪，等真实战斗的观察数据校准阈值后再打开 |
 | 4 | 拦截页 + 参数外置（2DA/ini） | 可维护性 |
 

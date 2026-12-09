@@ -164,8 +164,8 @@ end
 -- 载入被测脚本并触发 UI 载入回调
 ------------------------------------------------------------
 dofile(MOD_LUA)
-dofile("bg-eeex-combat-stats/gsCombatStats/lua/M_GSCSZ.lua")
-dofile("bg-eeex-combat-stats/gsCombatStats/lua/M_GSCSE.lua")
+dofile("bg-eeex-combat-stats/gsCombatStats/lua/M_GSCSZH.lua")
+dofile("bg-eeex-combat-stats/gsCombatStats/lua/M_GSCSEN.lua")
 gsCombatStats.HEAL_HOOK = true   -- 测试里自动装一次，覆盖安装路径
 gsCombatStats.HEAL_EXIT_HOOK = true
 gsCombatStats.HEAL_HOOK_EXPERIMENTAL = true
@@ -656,7 +656,7 @@ local secCount = 0
 if u11sec then for _ in pairs(u11sec) do secCount = secCount + 1 end end
 expect("DPS：u11 有秒桶", secCount > 0, tostring(secCount))
 gsCombatStats_SetView("cur")
-expect("DPR：本场标题带峰值/平均", gsCombatStats_PanelTitle():find("DPR 峰") ~= nil,
+expect("DPR：本场标题带峰值/平均", gsCombatStats_PanelTitle():find("最高 DPR") ~= nil,
 	tostring(gsCombatStats_PanelTitle()))
 gsCombatStats_SetView("acc")
 
@@ -787,7 +787,7 @@ battle.maxSec = 5
 gsCombatStats_SetView("cur")
 local title = gsCombatStats_PanelTitle()
 -- 6 个桶 × 30 = 一轮 180；总 180 ÷ 3.33 轮 ≈ 54
-expect("DPR：峰是一整轮（180 而不是每秒 30）", title:find("DPR 峰 180") ~= nil, title)
+expect("DPR：峰是一整轮（180 而不是每秒 30）", title:find("最高 DPR 180") ~= nil, title)
 expect("DPR：均是总量÷轮数", title:find("均 54") ~= nil, title)
 gsCombatStats_SetView("acc")
 S().meta.loaded = false
@@ -1170,9 +1170,12 @@ gsCombatStats_SetView("acc")
 G_lang = "zh_CN"
 for _, fn in ipairs(G_translationListeners) do fn() end
 expect("i18n：中文视图名", gsCombatStats_T("view.cur") == "本场", gsCombatStats_T("view.cur"))
+expect("i18n：明细视图与类型列头分开", gsCombatStats_T("view.type") == "明细"
+	and gsCombatStats_T("col.type") == "类型",
+	gsCombatStats_T("view.type") .. " / " .. gsCombatStats_T("col.type"))
 expect("i18n：中文类型名", gsCombatStats_T("type.fire") == "火", gsCombatStats_T("type.fire"))
 expect("i18n：中文标题格式",
-	gsCombatStats_TF("title.acc", "累计", "1.2K", "87(火)") == "累计 · 全队最高 DPR 1.2K · 单次 87(火)",
+	gsCombatStats_TF("title.acc", "累计", "1.2K", "87(火)") == "累计 · 全队最高 DPR 1.2K · 最高单次 87(火)",
 	gsCombatStats_TF("title.acc", "累计", "1.2K", "87(火)"))
 
 G_lang = "en_US"
@@ -1180,7 +1183,7 @@ for _, fn in ipairs(G_translationListeners) do fn() end
 expect("i18n：英文视图名", gsCombatStats_T("view.cur") == "Current", gsCombatStats_T("view.cur"))
 expect("i18n：英文类型名", gsCombatStats_T("type.fire") == "Fire", gsCombatStats_T("type.fire"))
 expect("i18n：英文标题格式",
-	gsCombatStats_TF("title.acc", "Total", "1.2K", "87(Fire)") == "Total · team best DPR 1.2K · hit 87(Fire)",
+	gsCombatStats_TF("title.acc", "Total", "1.2K", "87(Fire)") == "Total · team best DPR 1.2K · best hit 87(Fire)",
 	gsCombatStats_TF("title.acc", "Total", "1.2K", "87(Fire)"))
 
 G_lang = "fr_FR"

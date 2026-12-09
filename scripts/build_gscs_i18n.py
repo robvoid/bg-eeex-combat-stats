@@ -20,9 +20,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MOD = os.path.join(ROOT, "gsCombatStats")
 
 # weidu language dir -> (table key, output resref)
+# resref = "M_GSCS" + 2 位大写语言代码，正好 8 字符（引擎 resref 上限），
+# 也留出 2 位给以后的语言（如 DE / PL / RU）。
 LANGS = [
-    ("schinese", "zh_CN", "M_GSCSZ"),
-    ("english", "en_US", "M_GSCSE"),
+    ("schinese", "zh_CN", "M_GSCSZH"),
+    ("english", "en_US", "M_GSCSEN"),
 ]
 
 HEADER = (
@@ -146,8 +148,9 @@ def main():
 
     stale, written = [], []
     for weidu, lang, resref in LANGS:
-        if len(resref) > 8:
-            die("output resref %r is %d chars; the engine limit is 8" % (resref, len(resref)))
+        if len(resref) != 8:
+            die("output resref %r is %d chars; want M_GSCS + 2-letter language code (8)" % (
+                resref, len(resref)))
         text = render(rows, lang, read_tra(weidu))
         path = target_path(resref)
         old = None

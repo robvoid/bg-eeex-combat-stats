@@ -2,11 +2,11 @@
 // Encoding: UTF-8 (no BOM)
 
 @1 = ~Combat Damage Statistics~
-@2 = ~Balance: cap percentage and overkill damage~
+@2 = ~Balance: cap percentage and overpower damage~
 
 @1000 = ~Component 1 supports Baldur's Gate II: Enhanced Edition and EET only.~
 @1001 = ~Component 1 requires EEex and must be launched with InfinityLoader.exe.~
 @1002 = ~Component 2 supports Baldur's Gate II: Enhanced Edition and EET only.~
 @1003 = ~Component 2 requires EEex and must be launched with InfinityLoader.exe.~
 @1010 = ~[gsCombatStats] Component 1 installed: override/M_GSCS.lua, gscsui.menu and the zh_CN/en_US language tables (F8 panel / F9 dump).~
-@1011 = ~[gsCombatStats] Component 2 installed: override/gsdmg_allow.2da (judgment layer only; NERF_ENABLED is off by default).~
+@1011 = ~[gsCombatStats] Component 2 installed: override/gsdmg_ok.2da (judgment layer only; NERF_ENABLED is off by default).~

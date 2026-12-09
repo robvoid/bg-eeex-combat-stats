@@ -206,7 +206,7 @@ eq(gsCombatStats_NerfParseAllow(nil) ~= nil, true, "2DA：非字符串返回空�
 ------------------------------------------------------------
 local fakeRows = { "SPPR101", " sppr102 ", "*", "-1", "TOOLONGXX" }
 EEex_Resource_Load2DA = function(resref)
-	if resref ~= "gsdmg_allow" then return nil end
+	if resref ~= "GSDMG_OK" then return nil end
 	return {
 		getDimensions = function() return 2, #fakeRows end,
 		getAtPoint = function(_, col, row) return fakeRows[row + 1] end,

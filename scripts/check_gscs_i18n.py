@@ -7,7 +7,7 @@ Usage:
 Checks:
   * ui_keys.tsv / ui.tra id+key alignment, both directions
   * %s / %d placeholder count and order against the args column
-  * generated M_GSCSZ.lua / M_GSCSE.lua are up to date
+  * generated M_GSCSZH.lua / M_GSCSEN.lua are up to date
   * every key referenced by M_GSCS.lua exists in the catalog
   * per-slot width budget (CJK 1.0em / Latin 0.7em, maxpx from the tsv)
 

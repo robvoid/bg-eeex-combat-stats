@@ -21,6 +21,7 @@
 224	col.prev	-	216	13
 225	col.next	-	216	13
 226	col.value	-	80	15
+227	col.type	-	112	15
 
 230	title.cur	view:view,sec:int,peak:num,avg:num,hit:num	545	14
 231	title.last	view:view,sec:int,peak:num,avg:num,hit:num	545	14

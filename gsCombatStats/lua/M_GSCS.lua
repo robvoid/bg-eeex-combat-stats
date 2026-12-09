@@ -21,7 +21,7 @@ gscs.VERSION = "0.20.2"
 
 ------------------------------------------------------------
 -- 多语言取词
---   语言表由 override/M_GSCSZ.lua、M_GSCSE.lua 注册进 GSCS_L10N_TABLES；
+--   语言表由 override/M_GSCSZH.lua、M_GSCSEN.lua 注册进 GSCS_L10N_TABLES；
 --   文件名必须 ≤8 字符（resref），引擎的 M_ 自动加载走 Infinity_DoFile。
 --   EEex 会加载 override 里所有 M_*.lua，所以不需要 io / DoFile。
 --   本文件顶层不调引擎函数：语言在第一次取词时才读，菜单求值时引擎已就绪。
@@ -905,9 +905,10 @@ end
 
 -- 优先用 EEex 的资源 API 读 2DA（不依赖 io、走引擎的 override 优先级）；
 -- 读不到再退回文本解析。空表只会让更多伤害进入削弱，不会让 mod 崩。
+-- 注意：2DA 文件名必须 ≤8 字符（resref），所以叫 gsdmg_ok 而不是 gsdmg_allow。
 local function nerfAllowFrom2DA()
 	if type(EEex_Resource_Load2DA) ~= "function" then return nil end
-	local ok, arr = pcall(EEex_Resource_Load2DA, "gsdmg_allow")
+	local ok, arr = pcall(EEex_Resource_Load2DA, "GSDMG_OK")
 	if not ok or not arr then return nil end
 	local okDim, _, sizeY = pcall(function() return arr:getDimensions() end)
 	if not okDim or type(sizeY) ~= "number" or sizeY <= 0 then return nil end
@@ -931,7 +932,7 @@ function gsCombatStats_NerfLoadAllow()
 		list = {}
 		via = "none"
 		if type(io) == "table" and type(io.open) == "function" then
-			local paths = { "override/gsdmg_allow.2da", "gsdmg_allow.2da" }
+			local paths = { "override/gsdmg_ok.2da", "gsdmg_ok.2da" }
 			for i = 1, 2 do
 				local ok, f = pcall(io.open, paths[i], "r")
 				if ok and f then
@@ -2521,7 +2522,7 @@ end
 -- 列头随视图变：type 视图把「队员 / 输出」换成「类型 / 数值」
 function gsCombatStats_PanelColMember()
 	if gscs.view == "graph" or gscs.view == "help" then return "" end
-	return (gscs.view == "type") and gsCombatStats_T("view.type") or gsCombatStats_T("col.member")
+	return (gscs.view == "type") and gsCombatStats_T("col.type") or gsCombatStats_T("col.member")
 end
 
 function gsCombatStats_PanelColOut()
@@ -3284,7 +3285,7 @@ if type(EEex_Menu_AddAfterMainFileLoadedListener) == "function" then
 			note("[gscs] 缺少 EEex_Menu_LoadFile，面板不可用")
 		end
 
-		-- 语言表由 override/M_GSCSZ.lua、M_GSCSE.lua 自动加载；切语言时清缓存
+		-- 语言表由 override/M_GSCSZH.lua、M_GSCSEN.lua 自动加载；切语言时清缓存
 		if type(EEex_Menu_AddTranslationLoadedListener) == "function" then
 			EEex_Menu_AddTranslationLoadedListener(function() langCache = nil end)
 		end

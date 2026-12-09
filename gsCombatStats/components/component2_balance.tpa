@@ -7,6 +7,6 @@
 // 白名单设计：单列 RESREF（大写），运行期读一次进哈希表，事件里 O(1) 查表。
 // 其它 mod 可以用 APPEND 往表里加自己的资源名。
 
-COPY ~gsCombatStats/2da/gsdmg_allow.2da~ ~override/gsdmg_allow.2da~
+COPY ~gsCombatStats/2da/gsdmg_ok.2da~ ~override/gsdmg_ok.2da~
 
 PRINT @1011

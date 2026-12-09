@@ -47,10 +47,10 @@ gsCombatStats/
 │   └── english/         setup.tra + ui.tra
 ├── lua/
 │   ├── M_GSCS.lua       运行期脚本
-│   ├── M_GSCSZ.lua      生成物（zh_CN，勿手改）
-│   └── M_GSCSE.lua      生成物（en_US，勿手改）
+│   ├── M_GSCSZH.lua     生成物（zh_CN，勿手改）
+│   └── M_GSCSEN.lua     生成物（en_US，勿手改）
 ├── menu/gscsui.menu     统计面板（EEex 自定义 UI，运行期 EEex_Menu_LoadFile 注册）
-└── 2da/gsdmg_allow.2da  削弱白名单
+└── 2da/gsdmg_ok.2da     削弱白名单（名字 ≤8 字符，走 resref）
 tests/
 ├── stage0_smoke.lua     阶段 0 日志桩测
 ├── stage1_smoke.lua     阶段 1 统计 / 战斗边界 / 落盘 / 面板桩测
@@ -58,9 +58,10 @@ tests/
 docs/
 └── EEex_伤害统计_可行性调研.md   调研与设计（含 2.6 / 2.7 双版本核对）
 scripts/
-├── build_gscs_i18n.py   ui.tra + ui_keys.tsv → lua/M_GSCSZ.lua / M_GSCSE.lua
+├── build_gscs_i18n.py   ui.tra + ui_keys.tsv → lua/M_GSCSZH.lua / M_GSCSEN.lua
 ├── check_gscs_i18n.py   过期 / 占位符 / key 引用 / 宽度预算
-└── check_gscs_menu.py   .menu 里可点元素被后续元素遮住（.menu 声明顺序 = z 序 = 点击顺序）
+├── check_gscs_menu.py   .menu 里可点元素被后续元素遮住（.menu 声明顺序 = z 序 = 点击顺序）
+└── check_gscs_resrefs.py COPY 到 override 的文件名必须 ≤8 字符（引擎 resref 上限）
 ```
 
 脚本随仓库走（`scripts/`），不依赖工作区里的其它脚本。
@@ -232,8 +233,9 @@ scripts/
 ### 多语言与帮助页（0.17.0）
 
 - 翻译源是 `lang/<weidu>/ui.tra` + `lang/ui_keys.tsv`（id ↔ key ↔ 参数 ↔ 像素预算）；构建时由
-  `scripts/build_gscs_i18n.py` 编译成 `lua/M_GSCSZ.lua`（zh_CN）/ `M_GSCSE.lua`（en_US），**不要手改生成物**。
-  文件名必须 **≤8 字符**：引擎的 `M_` 自动加载来自 `Infinity_GetFilesOfType("lua")` + `Infinity_DoFile`，
+  `scripts/build_gscs_i18n.py` 编译成 `lua/M_GSCSZH.lua`（zh_CN）/ `M_GSCSEN.lua`（en_US），**不要手改生成物**。
+  文件名必须 **≤8 字符**：`M_GSCS` + **2 位**语言代码正好 8 位，也给以后的语言（DE / PL / RU…）留了位置。
+  引擎的 `M_` 自动加载来自 `Infinity_GetFilesOfType("lua")` + `Infinity_DoFile`，
   这两者都按 resref 走，长名字会被截断（两个表还会撞成同一个 resref 而只进一个）。
 - 运行期两份表都随包（EEex 自动加载 override 的 `M_*.lua`），用 `Infinity_GetINIString("Language","Text")`
   选 `zh_CN` / `en_US`；缺 key 回退另一语言，再缺显示 `[[key]]` 并只警告一次。
@@ -250,7 +252,8 @@ scripts/
   在其它视图整个消失，才不会盖住队员名（`enabled` 的 Lua 表达式**不带** `lua` 关键字，
   与原版 `UI.MENU` 一致）。`?` 按钮也放大到 20pt（`800 432 44 28`）。
 - **0.18.1 修复**：语言表原名 `M_GSCS_I18N_zh_CN.lua`（21 字符）超出 resref 上限，
-  `Infinity_DoFile` 加载不到（两个表还会撞成同一个截断名）；改为 `M_GSCSZ` / `M_GSCSE`。
+  `Infinity_DoFile` 加载不到（两个表还会撞成同一个截断名）；改为 `M_GSCS` + 2 位语言代码
+  （`M_GSCSZH` / `M_GSCSEN`，正好 8 字符；早先的单字符 `M_GSCSZ` / `M_GSCSE` 没法扩到 DE / PL 这类语言）。
   0.17/0.18 的桩测是直接 `dofile` 文件，绕开了这条路径，所以一直没暴露。
 - **0.18.2 修复**：
   ① 召唤物输出原先进了「召唤物合计」却没算到主人头上（存储按主人分成 `gsdmg_sm_*`，但面板的
@@ -491,16 +494,16 @@ scripts/
 白名单未命中时会有一次 resref 规范化 `sub/upper`）：
 
 1. 目标不在队伍里（`slotOf(target) < 0`）→ 放过；
-2. **R1** `m_sourceRes` 命中 `gsdmg_allow.2da` → 放过；
+2. **R1** `m_sourceRes` 命中 `gsdmg_ok.2da` → 放过；
 3. **R2** `mode ∈ {1,2,3}` → 清模式位，数值当点数（`mode 4+` 不动）；
 4. **R3** 只对「来自 effect」（有 `sourceRes` 或 `sourceType`）的伤害：
    `cap = min(NERF_ABS_CAP, NERF_HP_FACTOR × 目标最大HP)`，先缩骰数、再夹数值；
    基础武器伤害（含背刺）没有来源，天然跳过；
 5. **R4** `NERF_DRYRUN` → 只记 `why`（`pct` / `cap` / `pct+cap` / `weapon` / `allow`）。
 
-白名单 `gsdmg_allow.2da` 是单列 RESREF，安装时 `COPY`，其它 mod 可以 `APPEND`；
-运行期在 `install()` 里读一次：先 `EEex_Resource_Load2DA("gsdmg_allow")`（引擎资源管理器，不依赖 io），
-失败再退回 `override/gsdmg_allow.2da` 文本解析；两者都没有就是空表，不阻断安装。
+白名单 `gsdmg_ok.2da` 是单列 RESREF（文件名必须 ≤8 字符，走 resref 查找），安装时 `COPY`，其它 mod 可以 `APPEND`；
+运行期在 `install()` 里读一次：先 `EEex_Resource_Load2DA("GSDMG_OK")`（引擎资源管理器，不依赖 io），
+失败再退回 `override/gsdmg_ok.2da` 文本解析；两者都没有就是空表，不阻断安装。
 日志会打 `来源=eeex/io/none`。
 
 > 想先观察：`NERF_ENABLED=true` + 保持 `NERF_DRYRUN=true`，
@@ -565,11 +568,13 @@ dotnet run --project scripts\luajit-host --no-build -v q -- bg-eeex-combat-stats
 C:\ProgramData\anaconda3\python.exe -X utf8 bg-eeex-combat-stats\scripts\build_gscs_i18n.py --check
 C:\ProgramData\anaconda3\python.exe -X utf8 bg-eeex-combat-stats\scripts\check_gscs_i18n.py --strict
 C:\ProgramData\anaconda3\python.exe -X utf8 bg-eeex-combat-stats\scripts\check_gscs_menu.py --strict
+C:\ProgramData\anaconda3\python.exe -X utf8 bg-eeex-combat-stats\scripts\check_gscs_resrefs.py
 ```
 
 预期：`stage0` → `ALL PASS (8 events)`；`stage1` → `ALL PASS (battles=7, events=29)`；
 `stage2` → `ALL PASS (63 checks)`；i18n → `i18n OK`（worst width 94%）；
-menu → `menu OK (179 elements, 23 clickable, worst overlap 0%)`。
+menu → `menu OK (179 elements, 23 clickable, worst overlap 0%)`；
+resref → `resref OK (5 override copies, all <= 8 chars)`。
 
 ## 设计要点
 

@@ -13,9 +13,9 @@
 
 COPY ~gsCombatStats/lua/M_GSCS.lua~ ~override~
 // 语言表文件名必须是 8 字符以内的 resref：引擎的 M_ 自动加载走 Infinity_DoFile，
-// 超过 8 字符会被截断（两个表还会撞成同一个名字），所以用 M_GSCSZ / M_GSCSE。
-COPY ~gsCombatStats/lua/M_GSCSZ.lua~ ~override~
-COPY ~gsCombatStats/lua/M_GSCSE.lua~ ~override~
+// 超过 8 字符会被截断（两个表还会撞成同一个名字），所以用 M_GSCS + 2 位语言代码（正好 8 字符）。
+COPY ~gsCombatStats/lua/M_GSCSZH.lua~ ~override~
+COPY ~gsCombatStats/lua/M_GSCSEN.lua~ ~override~
 COPY ~gsCombatStats/menu/gscsui.menu~ ~override~
 
 PRINT @1010
