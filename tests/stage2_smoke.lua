@@ -383,6 +383,12 @@ gs.NERF_ENABLED = true
 gs.NERF_DRYRUN = false
 listeners.ui()
 
+-- 组件 2 的安装标记是 gsnerf.2da：桩里没有，install() 应该把削弱关掉
+-- （「只装组件 1 = 纯统计」）。下面的接线用例要真削，显式再打开。
+eq(gs.nerfCapVia, "default", "安装：桩里没有 gsnerf.2da → 上限来源 default")
+eq(gs.NERF_ENABLED, false, "安装：没装组件 2 → 削弱关闭")
+gs.NERF_ENABLED = true
+
 local function makeTarget(hp, slot)
 	return { slot = slot or -1, name = "goblin",
 		m_baseStats = { m_hitPoints = hp, m_maxHitPointsBase = hp } }
@@ -460,6 +466,21 @@ eq(gsCombatStats_NerfLoadCap(), 300, "上限：io 文本兜底")
 eq(gs.nerfCapVia, "io", "上限：来源 io")
 io = savedIO
 gs.NERF_ABS_CAP = 200
+
+-- 组件 2 的安装标记：读不到 gsnerf.2da 就关掉削弱（卸掉组件 2 也自动回到纯统计）
+gs.NERF_NEED_CAP2DA = true
+gs.nerfCapVia, gs.NERF_ENABLED = "default", true
+eq(gsCombatStats_NerfGate(), false, "门：没有 gsnerf.2da → 关闭削弱")
+eq(gs.NERF_ENABLED, false, "门：NERF_ENABLED 被置 false")
+gs.nerfCapVia, gs.NERF_ENABLED = "eeex", true
+eq(gsCombatStats_NerfGate(), true, "门：有 gsnerf.2da（eeex）→ 保持开启")
+gs.nerfCapVia, gs.NERF_ENABLED = "io", true
+eq(gsCombatStats_NerfGate(), true, "门：io 读到也算装了组件 2")
+gs.NERF_NEED_CAP2DA = false
+gs.nerfCapVia, gs.NERF_ENABLED = "default", true
+eq(gsCombatStats_NerfGate(), true, "门：NERF_NEED_CAP2DA=false 时不动开关")
+gs.NERF_NEED_CAP2DA = true
+gs.NERF_ENABLED = true
 
 ------------------------------------------------------------
 -- 总开关：关掉后接线完全不碰 effect

@@ -10,7 +10,7 @@ An EEex plugin for Baldur's Gate II: Enhanced Edition / EET. Two components; ins
   type damage from overpowered mods back to sane numbers, with a whitelist so scripted kills and
   special abilities pass through untouched.
 
-> Version **0.25.0** ｜ requires **EEex** (launch the game with `InfinityLoader.exe`) ｜ UI in Simplified Chinese or English (follows the game language)
+> Version **0.27.0** ｜ requires **EEex** (launch the game with `InfinityLoader.exe`) ｜ UI in Simplified Chinese or English (follows the game language)
 
 ---
 
@@ -20,7 +20,11 @@ An EEex plugin for Baldur's Gate II: Enhanced Edition / EET. Two components; ins
 2. Rename any WeiDU executable to **`setup-gsCombatStats.exe`** and put it in the game root as well.
 3. Run `setup-gsCombatStats.exe` and pick components (component 2 asks you to choose a damage cap).
 
-Nothing else to configure. Once installed, component 2 is **on by default**.
+Nothing else to configure. **Component 2 requires Component 1**: component 2 only ships two data
+files (the `gsdmg_ok.2da` whitelist and the `gsnerf.2da` cap); the nerf code lives in component 1's
+`M_GSCS.lua`, and the installer checks that `M_GSCS.lua` is in `override/`. Conversely, with only
+component 1 installed there is no `gsnerf.2da`, so the script turns nerfing off —
+**component 1 alone is pure statistics**.
 
 > To check it worked, look for a successful install line in `weidu.log` and for
 > `M_GSCS.lua`, `gscsui.menu` and `gsnerf.2da` in `override/`. WeiDU's exit code alone is not reliable.

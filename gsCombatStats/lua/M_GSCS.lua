@@ -17,7 +17,7 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.25.0"
+gscs.VERSION = "0.27.0"
 
 ------------------------------------------------------------
 -- 多语言取词
@@ -256,13 +256,19 @@ gscs.damageKind = damageKind
 local SLOT_COUNT = 6
 local SCHEMA = 4
 local MAX_TAG = 8
--- Infinity_GetGameTicks() 的实测单位是**毫秒**，不是 1/30 秒。
--- 2026-12-05 用游戏内日志校准：`HL-IN t=` 隔 3 秒墙钟涨 2460–2940（≈900–980/s），
--- 从启动到第一条 HL 正好 34 分钟 ↔ t=1977780（1977.8 s）；长时间窗口的比值中位只有 234/s，
--- 说明**暂停时它停走**（正好符合「暂停不计、走位计入」）。EEex 文档写的是
--- `m_gameTime × TIMER_UPDATES_PER_SECOND`，与实际不符；按 30 除会让时长放大 33 倍
--- （所以出现过「上一场 3100 秒」，实际约 93 秒）。要换引擎版本时用日志的 `t=` 再校准一次。
-local TICKS_PER_SEC = 1000
+-- Infinity_GetGameTicks() 的单位**不是固定毫秒**，它跟游戏帧率走：
+--   ticks = 2 × TIMER_UPDATES_PER_SECOND × m_gameTime
+--   - m_gameTime 是引擎 gametime，固定 15 Hz（IESDP：1 tick = 1/15 秒）；
+--   - TIMER_UPDATES_PER_SECOND 跟「Program Options / Maximum Frame Rate」走（初始 30；
+--     EEex 的 UncapFPS 组件在 onChange 里也是把同一个选项值写进这个变量）。
+--   所以 ticks/秒 = 2 × 15 × 帧率 = 30 × 帧率：30 fps → 900，60 fps → 1800。
+-- 2026-12-05 的实测（3 秒墙钟涨 2460–2940 ≈ 900/s）正好对上 30 fps 的 900。
+-- 0.25.x 及以前写死 1000：30 fps 下时长少算 10%、DPR 多报 11%；
+-- 60 fps 下时长算长 1.8 倍、DPR 掉到 0.56 —— 就是「高帧率 DPR 减半」那个 bug。
+-- 暂停时 m_gameTime 停走，所以时间轴仍然只用这个时钟（暂停不计、走位计入）。
+-- 真实值由 gsCombatStats_RefreshTickScale() 在 install / 每场开始时按帧率设置，
+-- gsCombatStats_CalibSample() 再用 SDL 毫秒（Infinity_GetClockTicks）做实测纠错。
+local TICKS_PER_SEC = 900               -- 30 fps 的引擎默认值；见上面的推导
 local BATTLE_GAP = 45 * TICKS_PER_SEC   -- 45 s 无伤害且引擎也说结束，才考虑切场（兜底阈值）
 local BATTLE_MAX_IDLE = 300 * TICKS_PER_SEC -- 5 min：引擎一直说「还在打」时的硬上限
 local BATTLE_MAX_SEC = 3600   -- 曲线秒桶的上限（1 秒 1 桶，够一场 1 小时）
@@ -364,6 +370,141 @@ end
 
 local function safeSetInt(name, v)
 	pcall(EEex_GameState_SetGlobalInt, name, v)
+end
+
+------------------------------------------------------------
+-- 时间轴：ticks → 秒（比例随帧率变，见文件顶部 TICKS_PER_SEC 那段）
+--   一次改比例要把所有「以秒表达、以 tick 存储」的阈值一起重算，
+--   否则 60 fps 下 45 s 会变成 25 s 真实时间。
+--   helper 写成全局：主 chunk 的 local 名额已经用满 200。
+------------------------------------------------------------
+gscs.TICK_SCALE = 0   -- > 0 = 手写比例（ticks/秒），跳过「30×帧率」与实测校准
+gscs.iniFps = 30      -- 上次从 Baldur.lua 读到的 Maximum Frame Rate
+gscs.calib = { t = 0, clock = 0, n = 0, hist = {}, tps = 0 }
+
+function gsCombatStats_SetTickScale(tps, why)
+	tps = math.floor((tonumber(tps) or 0) + 0.5)
+	if tps < 100 or tps > 30000 then return false end
+	if tps == TICKS_PER_SEC then
+		gscs.TICKS_PER_SEC = tps
+		gscs.tickScaleWhy = why
+		return true
+	end
+	local old = TICKS_PER_SEC
+	TICKS_PER_SEC = tps
+	BATTLE_GAP = 45 * TICKS_PER_SEC
+	BATTLE_MAX_IDLE = 300 * TICKS_PER_SEC
+	FLUSH_INTERVAL = 5 * TICKS_PER_SEC
+	LOAD_JUMP = 2 * TICKS_PER_SEC
+	LONG_JUMP = 4 * 3600 * TICKS_PER_SEC
+	MX.hit.GAP = math.floor(0.3 * TICKS_PER_SEC + 0.5)   -- 单次伤害分组窗口 = 0.3 s
+	gscs.TICKS_PER_SEC = tps
+	gscs.tickScaleWhy = why
+	safeSetInt("gsdmg_tps", tps)   -- 下次进游戏先按这个值起步（ini 读不到时有用）
+	-- 秒桶是按旧比例分的，换比例后本场曲线重来（累计 / 最高单次在别处，不受影响）
+	local rebound = false
+	if battle and battle.active then
+		battle.sec = {}
+		battle.maxSec = 0
+		rebound = true
+	end
+	note(string.format("[gscs] 时钟比例 %d → %d ticks/s（%s；帧率≈%d）%s",
+		old, tps, tostring(why), math.floor(tps / 30 + 0.5),
+		rebound and "；本场曲线重算" or ""))
+	return true
+end
+
+function gsCombatStats_TickScale() return TICKS_PER_SEC end
+
+-- 按「帧率选项」定比例；实测值（calib.tps）与它差 15% 以上时以实测为准
+-- （有些安装下 TIMER_UPDATES_PER_SECOND 不跟帧率选项，见文件顶部）。
+function gsCombatStats_RefreshTickScale()
+	local fps, iniOk
+	if type(Infinity_GetINIString) == "function" then
+		local ok, v = pcall(Infinity_GetINIString, "Program Options", "Maximum Frame Rate", "30")
+		if ok then fps, iniOk = tonumber(v), true end
+	end
+	if not fps or fps < 1 or fps > 500 then fps, iniOk = 30, false end
+	local CAL = gscs.calib
+	if fps ~= (gscs.iniFps or 30) then
+		-- 玩家改了帧率选项：之前的实测值对应旧环境，作废
+		CAL.n, CAL.hist, CAL.tps = 0, {}, 0
+	end
+	gscs.iniFps = fps
+	local base = 30 * fps
+	-- 读不到 ini（fps 落到默认 30）时，拿本档上次校准/写入的值起步
+	if not iniOk and (CAL.tps or 0) == 0 then
+		local stored = safeGetInt("gsdmg_tps")
+		if stored and stored >= 100 and math.abs(stored - base) > base * 0.15 then
+			CAL.tps = stored
+		end
+	end
+	local tps, why
+	if (gscs.TICK_SCALE or 0) > 0 then
+		tps, why = gscs.TICK_SCALE, "手写 TICK_SCALE"
+	elseif (CAL.tps or 0) > 0 and math.abs(CAL.tps - base) > base * 0.15 then
+		tps, why = CAL.tps, string.format("实测校准（帧率选项 %d）", fps)
+	else
+		tps, why = base, string.format("30×帧率 %d", fps)
+	end
+	gsCombatStats_SetTickScale(tps, why)
+	return TICKS_PER_SEC
+end
+
+-- 用 Infinity_GetClockTicks()（SDL_GetTicks，真实毫秒、暂停照走）反推 ticks/秒。
+-- 暂停 / 加载 / 掉帧只会让「Δticks / Δclock」变小，所以取窗口最大值就能逼出真值；
+-- 但「休息 / 剧情跳时间」会让 tick 单次暴涨，所以要求**最近 5 个窗口里的前两名互相印证**
+-- （差 ≤ 10%）才采纳：真值是每个窗口都重复出现的，一次性暴涨不会重复。
+-- 抬高要两个窗口（暂停不可能造出高值），压低要 5 个窗口。
+function gsCombatStats_CalibSample(now)
+	local CAL = gscs.calib
+	if not CAL or (gscs.TICK_SCALE or 0) > 0 then return end
+	if type(Infinity_GetClockTicks) ~= "function" then return end
+	local ok, clk = pcall(Infinity_GetClockTicks)
+	if not ok or type(clk) ~= "number" then return end
+	if CAL.clock == 0 or now < CAL.t or clk < CAL.clock then
+		CAL.t, CAL.clock = now, clk
+		return
+	end
+	local dt, dc = now - CAL.t, clk - CAL.clock
+	if dc < 2000 then return end          -- 窗口至少 2 s，太小受抖动影响
+	CAL.t, CAL.clock = now, clk
+	if dt <= 0 then return end
+	local r = dt * 1000 / dc
+	if r < 300 or r > 6000 then return end -- 10–200 fps 之外一律当异常（跳时间不会像正常比例）
+	CAL.n = CAL.n + 1
+	CAL.hist[(CAL.n - 1) % 5 + 1] = r
+	local best, second = 0, 0
+	for i = 1, 5 do
+		local v = CAL.hist[i]
+		if v then
+			if v > best then second, best = best, v
+			elseif v > second then second = v end
+		end
+	end
+	if second < best * 0.9 then return end -- 只有一次高值（休息/跳时间），不算数
+	local base = 30 * (gscs.iniFps or 30)
+	local raise = best > base * 1.15
+	local lower = (CAL.n >= 5) and best < base * 0.85
+	if not (raise or lower) then return end
+	local snapped = math.floor(best / 30 + 0.5) * 30
+	CAL.n, CAL.hist = 0, {}
+	if snapped == TICKS_PER_SEC then
+		CAL.tps = snapped
+		return
+	end
+	note(string.format("[gscs] 时间轴实测 %.0f ticks/s（基准 %d）→ 采信实测",
+		best, base))
+	CAL.tps = snapped
+	gsCombatStats_SetTickScale(snapped, "实测校准")
+end
+
+-- 会话销毁（回主菜单 / 读档 / 退游戏）时丢掉采样状态：窗口基线、计数、直方图。
+-- 刻意保留 CAL.tps —— 那是「这套游戏配置下学到的比例」，回主菜单/读档并不会改帧率，
+-- 留着能让读档后的第一场就用对比例；玩家真改了帧率时 RefreshTickScale 会自己作废它。
+function gsCombatStats_ResetCalib()
+	gscs.calib.t, gscs.calib.clock = 0, 0
+	gscs.calib.n, gscs.calib.hist = 0, {}
 end
 
 local function loadAcc()
@@ -760,6 +901,8 @@ end
 -- 战斗边界
 ------------------------------------------------------------
 local function startBattle(now, area)
+	-- 每场开始校一次时钟：玩家可能在选项里改了帧率（EEex UncapFPS 运行期可改）
+	gsCombatStats_RefreshTickScale()
 	cur, curSummonBy, curTaken = {}, {}, {}
 	curHeal, curHealRecv = {}, {}
 	curTakenSummon = {}
@@ -856,6 +999,8 @@ local function endBattle(promote)
 end
 
 local function tickBattle(now, area)
+	-- 心跳顺带做时钟校准：伤害 / 治疗事件本来就会走到这里，不额外加载体
+	gsCombatStats_CalibSample(now)
 	if not battle.active then return end
 	if area ~= "" and battle.area ~= "" and area ~= battle.area then
 		endBattle(false)   -- 换图：丢弃本场
@@ -864,7 +1009,7 @@ local function tickBattle(now, area)
 
 	local idle = now - battle.lastDamageTick
 	if idle <= BATTLE_GAP then
-		-- 引擎自己的战斗状态比「干等 90 秒」准（IESDP：ActuallyInCombat() = 战斗计数 > 0）：
+		-- 引擎自己的战斗状态比「干等 45 秒」准（IESDP：ActuallyInCombat() = 战斗计数 > 0）：
 		-- 它已经说结束，就只再等一个短静默窗口，够收尾、又不会把撤退再打拆成两场。
 		local quiet = (gscs.BATTLE_QUIET or 0) * TICKS_PER_SEC
 		if quiet > 0 and idle >= quiet then
@@ -938,6 +1083,9 @@ gscs.NERF_ABS_CAP   = 400     -- R3 上限；装了组件 2 时由 override/gsne
 gscs.NERF_PCT_COEF  = 1       -- R2 归一系数：15% → 15×coef 点
 gscs.NERF_SETVAL_DAMAGE = 200 -- R2 mode 1（Set to Value，处决/设血/当回血）→ 固定这么多点伤害
 gscs.NERF_DEBUG     = true    -- 每次「会改」打一行 NERF 日志（每局前 50 条，进 gsCombatStats.log）
+-- 组件 2 的「安装标记」就是 override/gsnerf.2da。这道门开着时，install() 读不到它
+-- 就把 NERF_ENABLED 关掉（只装组件 1 = 纯统计）。想不装组件 2 也削（自己写上限），改成 false。
+gscs.NERF_NEED_CAP2DA = true
 
 local NERF_NOOP, NERF_OBSERVE, NERF_APPLY = 0, 1, 2
 gscs.NERF_NOOP, gscs.NERF_OBSERVE, gscs.NERF_APPLY = NERF_NOOP, NERF_OBSERVE, NERF_APPLY
@@ -1122,6 +1270,18 @@ function gsCombatStats_NerfLoadCap()
 	gscs.nerfCapVia = via
 	if n then gscs.NERF_ABS_CAP = n end
 	return n
+end
+
+-- 组件 2 的安装标记 = override/gsnerf.2da。读不到（EEex 2DA API 与 io 文本都没有）
+-- 说明玩家没装组件 2，这时把削弱关掉：
+--   只装组件 1 → 纯统计（否则白名单也没装，阳炎爆一类会被削到默认 400）；
+--   卸载组件 2 → 自动回到纯统计，而不是「无白名单 + 400」。
+-- 返回最终是否开启削弱。想不装组件 2 也削，把 NERF_NEED_CAP2DA 设成 false。
+function gsCombatStats_NerfGate()
+	if not gscs.NERF_NEED_CAP2DA then return gscs.NERF_ENABLED end
+	if gscs.nerfCapVia ~= "default" then return gscs.NERF_ENABLED end
+	gscs.NERF_ENABLED = false
+	return false
 end
 
 -- 签名规则匹配：四个字段各自 nil = 通配。入参全是标量，规则数一般只有几条。
@@ -3401,6 +3561,12 @@ end
 local function install()
 	if gscs.installed then return end
 
+	-- 时间轴先定下来：ticks/秒 = 30 × 帧率（60 fps 下是 1800，不是 900）
+	gsCombatStats_RefreshTickScale()
+	note(string.format("[gscs] 时间轴 %d ticks/s（%s；帧率选项 %d，45 s 兜底 = %d ticks）",
+		gsCombatStats_TickScale(), tostring(gscs.tickScaleWhy),
+		gscs.iniFps or 30, 45 * gsCombatStats_TickScale()))
+
 	-- 先认版本（两个 EEex label 当地址指纹），日志里能看到当前跑的是哪套地址
 	probeVersion()
 
@@ -3413,9 +3579,12 @@ local function install()
 	gscs.sigCount = sigCount
 	-- R3 上限：组件 2 安装时选的 300/400/500（gsnerf.2da），读不到用常量默认值
 	gsCombatStats_NerfLoadCap()
+	-- 读不到 gsnerf.2da = 没装组件 2 → 关掉削弱（只装组件 1 就该是纯统计）
+	local comp2 = gsCombatStats_NerfGate()
 	note("[gscs] 削弱白名单 " .. allowCount .. " 条 + 伤害签名 " .. sigCount
 		.. " 条（来源=" .. tostring(gscs.allowVia)
 		.. "）；NERF_ENABLED=" .. tostring(gscs.NERF_ENABLED)
+		.. (comp2 and "" or "（组件 2 未装 → 只统计）")
 		.. " DRYRUN=" .. tostring(gscs.NERF_DRYRUN)
 		.. " 上限=" .. tostring(gscs.NERF_ABS_CAP)
 		.. "（来源=" .. tostring(gscs.nerfCapVia) .. "）")
@@ -3472,6 +3641,7 @@ if type(EEex_GameState_AddDestroyedListener) == "function" then
 		local ok, err = pcall(gsCombatStats_PanelForceClose, "destroyed")
 		if not ok then print("[gscs] 会话销毁收面板出错：" .. tostring(err)) end
 		resetMemory()
+		gsCombatStats_ResetCalib()   -- 时间轴校准的窗口基线/直方图跨会话没有意义
 		SPARK.cache = {}
 		SPARK.at = 0
 		SPARK.colorOfTag = {}

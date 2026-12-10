@@ -9,7 +9,8 @@
 @1002 = ~Component 2 supports Baldur's Gate II: Enhanced Edition and EET only.~
 @1003 = ~Component 2 requires EEex and must be launched with InfinityLoader.exe.~
 @1010 = ~[gsCombatStats] Component 1 installed: override/M_GSCS.lua, gscsui.menu and the zh_CN/en_US language tables (F8 panel / F9 dump).~
-@1011 = ~[gsCombatStats] Component 2 installed: override/gsdmg_ok.2da (whitelist) and override/gsnerf.2da (cap); nerfing is on by default and only affects damage dealt by the party.~
+@1011 = ~[gsCombatStats] Component 2 installed: override/gsdmg_ok.2da (whitelist) and override/gsnerf.2da (cap); nerfing is on and only affects damage dealt by the party (without gsnerf.2da, i.e. Component 1 only, nerfing is turned off).~
 @1012 = ~Cap 300~
 @1013 = ~Cap 400~
 @1014 = ~Cap 500~
+@1015 = ~Component 2 requires Component 1 (Component 2 only ships the whitelist and cap data; the nerf code lives in Component 1's M_GSCS.lua).~

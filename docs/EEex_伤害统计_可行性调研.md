@@ -801,8 +801,8 @@ uuid 取不到 → resref 非空且不是 CHARBASE → tag = 小写、非 [a-z0-
    若引擎说还在打，就继续续场；连续 5 min 没有有效伤害则无视信号强制结束。
 3. **强制结束**：区域 resref 变化（换图）、读档 → 直接结束并丢弃。
 
-时间用 `Infinity_GetGameTicks()`（**实测单位是毫秒**，`TICKS_PER_SEC=1000`；暂停时冻结——
-2026-12-05 用游戏日志的 `t=` 校准，见 2.6），不要用 wall clock——否则暂停挂着不动也会「结束战斗」。
+时间用 `Infinity_GetGameTicks()`（**单位跟帧率走**，`TICKS_PER_SEC = 30 × 帧率`：30 fps → 900、
+60 fps → 1800；暂停时冻结——2026-12-05 用游戏日志的 `t=` 校准，见 2.6）不要用 wall clock——否则暂停挂着不动也会「结束战斗」。
 
 DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 起面板改报 DPR**
 （6 秒一轮，见 2.6）；只统计有伤害的成员。
@@ -853,13 +853,16 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 �
 所以不要去找「轮计时器」——尤其**不要用 EEex 人物边栏那个计时条**：它跟角色的施法/动作进度绑定，
 只有施法或使用能力时才走，空闲时停着，拿它切轮一定错位。
 
-正确做法：`Infinity_GetGameTicks()`（`EEex.md:7541`，= `m_gameTime × TIMER_UPDATES_PER_SECOND`，
-后者初始 30）→ **30 ticks/秒，1 轮 = 180 ticks**。暂停时游戏时间冻结，正好排除暂停。
+正确做法：`Infinity_GetGameTicks()`（`EEex.md:7541`，= `2 × TIMER_UPDATES_PER_SECOND × m_gameTime`）。
+注意它的单位**不是固定毫秒**：`m_gameTime` 固定 15 Hz（IESDP：1 tick = 1/15 秒），
+`TIMER_UPDATES_PER_SECOND` 跟「`Program Options / Maximum Frame Rate`」走
+→ **ticks/秒 = 30 × 帧率**（30 fps = 900，60 fps = 1800），1 轮 = 6 秒 = `6 × TICKS_PER_SEC`。
+暂停时游戏时间冻结，正好排除暂停。
 
 推荐的「峰值 DPR」实现（O(1) 内存，够用）：
 
 ```
-每秒一个桶：  bucket[member][secIdx] += damage   secIdx = (tick - battleStartTick) / 30
+每秒一个桶：  bucket[member][secIdx] += damage   secIdx = (tick - battleStartTick) / TICKS_PER_SEC
 6 秒滑窗：    peak[member] = max( 最近 6 个桶之和 )
 平均：        avg[member]  = 本场总伤害 / 本场秒数
 ```
@@ -907,7 +910,7 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 �
 | 状态判断 | `Infinity_IsMenuOnStack` 优先，本地 `gscs.panelOpen` 只做回退 |
 | 排序 | 点列头循环（输出 → 承伤 → 治疗 → 名字）；`order[i]` 只改显示顺序，记账仍按 tag；名字升序，其余降序。「输出」口径 = 本人 + 记在他名下的召唤物（显示层合并，存储仍分 `gsdmg_sm_*`） |
 | 类型下钻 | 点队员名 → 类型视图：Top 6 类型 + footer「其余 N 类合计」；数据源是 `acc/cur/last`（`gscs.typeBase`，0.18.3 起累计不再被回落到 cur/last）。每行是**本人**按类型记的数，另加一个伪类型 **`召唤`（`IDX_SUMMON=16`）**把记在该队员名下的召唤物整体算一类，不摊进它自己打出的类型 |
-| DPR | 每秒一个桶（`Infinity_GetGameTicks()` 实测是毫秒，`TICKS_PER_SEC=1000`；暂停停走）；峰 = 6 秒窗口（`ROUND_SEC=6`）和，不满一轮按整场算；均 = 总输出 ÷ 轮数；累计不显示 |
+| DPR | 每秒一个桶（`Infinity_GetGameTicks()`，`TICKS_PER_SEC = 30 × 帧率`（30 fps = 900、60 fps = 1800），暂停停走）；峰 = 6 秒窗口（`ROUND_SEC=6`）和，不满一轮按整场算；均 = 总输出 ÷ 轮数；累计不显示 |
 | 最高单次 | 0.19.0：一次攻击 / 一次施法的最大伤害，标题行 `单次 247(穿刺)`。**同 tick 的 effect = 一次**（2026-12-08 用 400 条日志校准：一次挥砍的钝击 29 + 酸/火/冷各 1 全在同一 tick，206 组正好装下 400 条）；多段法术再按 `srcType==1` + 同 `srcRes` + 间隔 ≤300ms 串联（魔法飞弹 8×3 = 24）。**不能用 250ms 时间窗口**——双持两下只隔 60ms，并起来会把峰值从 247 抬到 275。数值取出口 `m_effectAmount`（含溢出），与总量口径（HP 差）有意不同；AoE 记单体最大 + 群体合计两个；主类型 = 这一次里绝对值最大的类型。键是来源生物 `m_id`（主人与召唤物不并），落盘 `gsdmg_ms/mt/mg/gt<tag>` + 同名全队键 |
 | 曲线 | 0.14.0 起不再注入 template 柱：`.menu` 里 **96 个单行 label**（6 人 × 16 行，行距 9px 贴着 10pt 块字符的实际字高），各自 `text lua` + `text color`；60 列自适应秒数，共用纵轴 + X/Y 刻度 + 图例。运行期零 `SetArea`。**0.18.0 曾分上下两幅各 3 人，2026-12-07 用户否掉，0.18.3 回到单幅（16 行 × 8 档 = 127 档共用一套坐标系）；图例点选 = 只画选中的那几条，纵轴按可见集合重算。0.18.4 起每列从基线（0）填到数值（柱状，柱顶=值）；0.18.5 起列值 = 这一列末尾往前 6 秒的伤害和，与「峰/均」同口径，曲线最高点就是峰；**0.18.6 起一列按柱高从高到低叠（先算 `owner[r][c]`，同格归这一列最矮的那个系列），最矮的压在最上面，不再被最高的整列吃掉；本场 0 输出的人不参与绘制**；0.19.1 起字形改由「这一列最高的那根填到这一格哪儿」决定——整格填满画 `█`、分数块只留在某列柱顶（以前矮的柱顶用 `▄`/`▁` 会把别人整格抠成黑缝，最矮那条只到 0–6 档时正好抢走基线那格，整行成一条细线，看着像下方空着）；**0.20.1 起空列从 ASCII 空格换成 `U+3000` 全角空格**（中文 TTF 里空格只有 0.5em、块字符 1em，每行会按空格数各自压缩 → 行间错位、柱子中间出现竖向黑缝，这才是「黑色空洞」的主因），横轴 3 个刻度也改成「共用一个 `area 196 391 660 18` + 左对齐 + 1em 空白顶到列上」，曲线 label 宽 614 → 660 防折行 |
 | 多语言 | `lang/*/ui.tra` + `lang/ui_keys.tsv` 是翻译源；构建期由 `scripts/build_gscs_i18n.py` 编成 `lua/M_GSCSZH.lua`（zh_CN）/ `M_GSCSEN.lua`（en_US），即 `M_GSCS` + 2 位语言代码。文件名必须 ≤8 字符——引擎的 M_ 自动加载是 `Infinity_GetFilesOfType("lua")` + `Infinity_DoFile`，按 resref 走，长名字会被截断。运行期两份表都随包，按 `Infinity_GetINIString("Language","Text")` 选，缺 key 回退另一语言；不依赖 io |
@@ -1024,6 +1027,10 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 �
 > `gsCombatStats_NerfClassify`（纯标量入参 + 多返回值，事件里不建表、不拼日志串），
 > 调用点在 `onDamageStart`，由 `gscs.NERF_ENABLED` 控制。0.11.0–0.23.0 默认 `false`（只判定）；
 > **0.23.1 起 `NERF_ENABLED=true` + `NERF_DRYRUN=false`**，装上就写回 effect。
+> **0.27.0 起再加一道安装门**：组件 2 只 `COPY` 两个 2DA、不改 Lua，所以 `install()` 在读完上限后
+> 调 `gsCombatStats_NerfGate()`——`nerfCapVia == "default"`（`gsnerf.2da` 读不到，说明没装组件 2）
+> 就把 `NERF_ENABLED` 置 false 并打日志「组件 2 未装 → 只统计」；`gscs.NERF_NEED_CAP2DA = false`
+> 可关掉这道门。tp2 三个档位都要求 `FILE_EXISTS_IN_GAME ~M_GSCS.lua~`（先装组件 1）。
 > 具体实现：
 >
 > - R1：resref 截 8 字符 + 转大写后查哈希表；`gsCombatStats_NerfParseAllow` 只认「行首数字 + 单元格」，
@@ -1046,6 +1053,7 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 �
 >   **`NERF_ABS_CAP` 是安装期选的**（0.22.0）：组件 2 是 `SUBCOMPONENT` 组，
 >   三档 `gsnerf300/400/500.2da` 投到 `override/gsnerf.2da`，`install()` 读它覆盖常量
 >   （EEex 2DA API → io 文本 → 常量默认 400），日志打 `上限=…（来源=eeex/io/default）`。
+>   读不到（`default`）时 0.27.0 起整层关闭，不再拿 400 硬削。
 > - R4：`NERF_DRYRUN` 时返回「会改成什么」但只累加计数（`gscs.nerfCounters`），不写 effect。
 > - 白名单在 `install()` 里读一次：优先 `EEex_Resource_Load2DA("GSDMG_OK")` +
 >   `getAtPoint(x,y)`（不依赖 io，走引擎的 override 优先级）；API 不可用才退回读

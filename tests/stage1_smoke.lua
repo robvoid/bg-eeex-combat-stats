@@ -31,8 +31,14 @@ function EEex_GameState_SetGlobalInt(name, value)
 	GLOBALS[name] = value
 end
 
-local G_ticks = 1000000            -- 毫秒：Infinity_GetGameTicks 的实测单位
+local G_ticks = 1000000            -- Infinity_GetGameTicks 的单位（30 fps 下 900/s，60 fps 下 1800/s）
 function Infinity_GetGameTicks() return G_ticks end
+
+-- 帧率选项 + SDL 毫秒：时间轴缩放与实测校准用（12e）。
+-- Infinity_GetINIString 的实现在下面「语言」那段（同一个桩要同时答 Language 与 Frame Rate）。
+local G_iniFps = "30"
+local G_clock = 0
+function Infinity_GetClockTicks() return G_clock end
 
 local G_area = "AR0001"
 local G_song = 0
@@ -153,6 +159,7 @@ SDL_Keycode = { SDLK_F9 = 0x40000042, SDLK_F10 = 0x40000043 }
 local G_lang = "zh_CN"
 function Infinity_GetINIString(section, key, default)
 	if section == "Language" and key == "Text" then return G_lang end
+	if section == "Program Options" and key == "Maximum Frame Rate" then return G_iniFps end
 	return default
 end
 local G_translationListeners = {}
@@ -181,6 +188,10 @@ gs.BATTLE_MIN_SEC, gs.BATTLE_MIN_DEALT = 0, 0
 gs.BATTLE_QUIET = 0
 -- 削弱层 0.23.1 起默认开启；桩测要的是原始伤害数字，这里关掉（它有自己的 stage2）
 gs.NERF_ENABLED = false
+-- 时间轴：老用例的 tick 数都按「1 秒 = 1000 tick」写的，这里把比例钉死；
+-- 比例本身的用例（帧率 60 → 1800、实测校准）在 12e 单独把 TICK_SCALE 放回 0 再测。
+gs.TICK_SCALE = 1000
+gsCombatStats_SetTickScale(1000, "桩测固定 1000")
 assert(gs.installed == true, "钩子未安装")
 assert(gs.gateActive == true, "闸门未打开")
 assert(gs.gameVersion == "2.7", "伤害钩子路径也应识别版本指纹，实际 " .. tostring(gs.gameVersion))
@@ -1371,9 +1382,112 @@ expect("提前切场照常进上一场",
 G_song, G_enemy = 0, 0
 
 ------------------------------------------------------------
+-- 12e) 时间轴随帧率缩放：ticks/秒 = 30 × Maximum Frame Rate
+--      0.25.x 写死 1000：30 fps（真实 900）时长少算 10%、DPR 多报 11%；
+--      60 fps（真实 1800）时长算长 1.8 倍、DPR 掉到 0.56 —— 就是「高帧率 DPR 减半」
+------------------------------------------------------------
+gs.BATTLE_QUIET = 0
+gs.TICK_SCALE = 0                       -- 放开手写比例，测自动判断
+G_iniFps = "60"
+expect("帧率选项 60 → 1800 ticks/s", gsCombatStats_RefreshTickScale() == 1800,
+	tostring(gsCombatStats_TickScale()))
+G_iniFps = "30"
+expect("帧率选项 30 → 900 ticks/s", gsCombatStats_RefreshTickScale() == 900,
+	tostring(gsCombatStats_TickScale()))
+
+local function maxSecOf(map)
+	local m = 0
+	for _, b in pairs(map or {}) do
+		for k in pairs(b) do
+			if type(k) == "number" and k > m then m = k end
+		end
+	end
+	return m
+end
+
+-- 同一段「6 秒真实时间」：900 下是 5400 tick，1800 下是 10800 tick，
+-- 结算出来的时长都该是 6 s，秒桶最后一格也都该落在第 6 桶。
+local function oneBattle(tps, spanTicks)
+	gs.TICK_SCALE = tps
+	gsCombatStats_SetTickScale(tps, "桩测 " .. tps)
+	filterHit(30)                                 -- 开场
+	G_ticks = G_ticks + spanTicks
+	filterHit(30)                                 -- 共 60 点（> 50，干扰场过滤不会丢）
+	G_ticks = G_ticks + 46 * tps                  -- 超过 45 s 兜底 → 切场
+	heal(-1, hero2, 60, 61, 1)
+	return S().lastDuration, maxSecOf(S().lastSec)
+end
+
+local d900, s900 = oneBattle(900, 6 * 900)
+local d1800, s1800 = oneBattle(1800, 6 * 1800)
+expect("6 秒在 900 与 1800 下都算 6 秒",
+	math.abs(d900 - 6) < 0.01 and math.abs(d1800 - 6) < 0.01,
+	tostring(d900) .. " / " .. tostring(d1800))
+expect("秒桶也跟着比例走（两种比例都到第 6 桶）", s900 == 6 and s1800 == 6,
+	tostring(s900) .. " / " .. tostring(s1800))
+
+local dHalf, sHalf = oneBattle(1800, 6 * 900)
+expect("1800 下只给 5400 tick → 3 秒（写死 1000 会算成 5.4 s）",
+	math.abs(dHalf - 3) < 0.01, tostring(dHalf))
+expect("1800 下 5400 tick 只到第 3 桶", sHalf == 3, tostring(sHalf))
+
+-- 实测校准：帧率选项说 30（900），但 SDL 毫秒显示实际是 1800 → 以实测为准。
+-- 暂停只会让比值变小，所以「窗口最大值」可以放心采信；但要求两个窗口互相印证，
+-- 免得「休息 / 剧情跳时间」那种一次性 tick 暴涨把比例带偏。
+gs.TICK_SCALE = 0
+G_iniFps = "30"
+gsCombatStats_RefreshTickScale()
+gsCombatStats_SetTickScale(900, "桩测 900")
+G_ticks = 200000
+G_clock = 1000
+gsCombatStats_CalibSample(G_ticks)             -- 记起点
+for _ = 1, 2 do
+	G_clock = G_clock + 3000                   -- 过 3 秒墙钟
+	G_ticks = G_ticks + 3 * 1800               -- 涨 5400 → 1800/s
+	gsCombatStats_CalibSample(G_ticks)
+end
+expect("实测 1800 与基准 900 差太多 → 采信实测", gsCombatStats_TickScale() == 1800,
+	tostring(gsCombatStats_TickScale()))
+
+-- 暂停窗口（墙钟走了、tick 没走）不能把比例压低
+gsCombatStats_SetTickScale(900, "桩测再压一次")
+G_clock = G_clock + 5000
+gsCombatStats_CalibSample(G_ticks)
+expect("暂停窗口不会把比例改小", gsCombatStats_TickScale() == 900,
+	tostring(gsCombatStats_TickScale()))
+
+-- 反向：帧率选项说 60（基准 1800），实测一直是 900（TIMER_UPDATES_PER_SECOND 没跟帧率）
+-- → 5 个窗口后以实测为准
+G_iniFps = "60"
+gsCombatStats_RefreshTickScale()               -- 帧率变了 → 之前的实测作废，回到 1800
+gsCombatStats_SetTickScale(1800, "桩测 1800")
+G_ticks = 300000
+G_clock = 10000
+gsCombatStats_CalibSample(G_ticks)
+for _ = 1, 5 do
+	G_clock = G_clock + 2000
+	G_ticks = G_ticks + 2 * 900                -- 2 秒涨 1800 → 900/s
+	gsCombatStats_CalibSample(G_ticks)
+end
+expect("基准 1800、实测一直 900 → 5 个窗口后压低", gsCombatStats_TickScale() == 900,
+	tostring(gsCombatStats_TickScale()))
+
+-- 收尾：恢复老用例的 1000
+gs.TICK_SCALE = 1000
+gsCombatStats_SetTickScale(1000, "桩测固定 1000")
+G_iniFps = "30"
+G_clock = 0
+
+------------------------------------------------------------
 -- 13) 没有会话（主菜单/未进游戏）时 F9 不炸、不污染 loaded
 ------------------------------------------------------------
+-- 会话销毁要清掉校准采样状态（窗口基线 / 直方图），否则上个会话的窗口会跨档
+gs.calib.t, gs.calib.clock, gs.calib.n, gs.calib.hist = 123, 456, 3, { 900 }
 listeners.destroyed()
+expect("会话销毁清掉 calib 采样状态",
+	gs.calib.t == 0 and gs.calib.clock == 0 and gs.calib.n == 0
+		and next(gs.calib.hist) == nil,
+	tostring(gs.calib.t) .. "/" .. tostring(gs.calib.clock) .. "/" .. tostring(gs.calib.n))
 G_fail = true
 output = {}
 gsCombatStats_Dump()
