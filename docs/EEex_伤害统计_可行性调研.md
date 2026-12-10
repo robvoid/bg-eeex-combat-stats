@@ -813,6 +813,9 @@ uuid 取不到 → resref 非空且不是 CHARBASE → tag = 小写、非 [a-z0-
 
 时间用 `Infinity_GetGameTicks()`（**单位跟帧率走**，`TICKS_PER_SEC = 30 × 帧率`：30 fps → 900、
 60 fps → 1800；暂停时冻结——2026-12-05 用游戏日志的 `t=` 校准，见 2.6）不要用 wall clock——否则暂停挂着不动也会「结束战斗」。
+⚠️ 这里要的是**游戏秒**的刻度：游戏时钟本身在 60 fps 下比真实时间快一倍（`m_gameTime` 每秒涨 帧率/2），
+所以 SDL 毫秒量到的「真实 ticks/s ≈ 帧率²」（30 → 900、60 → 3600），**不能拿它反推这个常量**
+（0.90.3 就是这样把 1800 抬成 3600 的；0.90.4 把校准代码整段删了，只按配置值算）。
 
 DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 起面板改报 DPR**
 （6 秒一轮，见 2.6）；只统计有伤害的成员。
@@ -917,7 +920,7 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 �
 | 打开 | `Infinity_PushMenu("GSCS_Menu")`（参数是 .menu 里的 `name`，不是文件名）；关闭用 `Infinity_PopMenu`，右上角按钮 |
 | 布局 | 800×360（`120 130` 起）：队员 ｜ 输出合计 ｜ 承伤 `物理 / 非物 / 召唤` ｜ 治疗 `队 / 其他 / 被治`；底部显示队伍/召唤物输出合计 |
 | 数据 | `gsCombatStats_PanelName/Out/TakenK/HealK(i)` 由 `text lua` 逐帧求值；空位返回空串（不用 `enabled lua`，避开未验证语法） |
-| 频率 | 队伍扫描 / 排序 / 类型下钻限 1 秒一次（`PanelTitle()` 里节流）；曲线字符串 0.5 秒重建一次；整页 195 个元素（`check_gscs_menu.py` 统计），其中 186 个走 `text lua` 逐帧求值（96 个曲线 label + 48 个表格格，其余是标题/列头/图例/帮助），远低于卡顿阈值 |
+| 频率 | **渲染路径零引擎调用（0.90.5）**：`.menu` 元素每帧被拉，读档窗口里也照样拉，所以 `Panel*` / `Spark*` 只读内存。队伍扫描与 GAM 补读只在事件路径和按 F8（`PanelOpen`）里做；队员名在 `refreshTeam()` 时缓存（`slotInfo[i].name`）；排序 / 类型下钻在 1 秒节流内只做纯 Lua 重排（`gsCombatStats_UiMs()` = `os.clock` 毫秒）；曲线字符串 0.5 秒重建、数据一变由 `gsCombatStats_SparkInvalidate()` 立即作废。整页 195 个元素（`check_gscs_menu.py` 统计），其中 186 个走 `text lua` 逐帧求值，远低于卡顿阈值。桩测第 17 节把三类引擎读数换成「一调就报错」来锁这条规则 |
 | 状态判断 | `Infinity_IsMenuOnStack` 优先，本地 `gscs.panelOpen` 只做回退 |
 | 排序 | 点列头循环（输出 → 承伤 → 治疗 → 名字）；`order[i]` 只改显示顺序，记账仍按 tag；名字升序，其余降序。「输出」口径 = 本人 + 记在他名下的召唤物（显示层合并，存储仍分 `gsdmg_sm_*`） |
 | 类型下钻 | 点队员名 → 类型视图：Top 6 类型 + footer「其余 N 类合计」；数据源是 `acc/cur/last`（`gscs.typeBase`，0.18.3 起累计不再被回落到 cur/last）。每行是**本人**按类型记的数，另加一个伪类型 **`召唤`（`IDX_SUMMON=16`）**把记在该队员名下的召唤物整体算一类，不摊进它自己打出的类型 |
@@ -926,7 +929,7 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 �
 | 曲线 | 0.14.0 起不再注入 template 柱：`.menu` 里 **96 个单行 label**（6 人 × 16 行，行距 9px 贴着 10pt 块字符的实际字高），各自 `text lua` + `text color`；60 列自适应秒数，共用纵轴 + X/Y 刻度 + 图例。运行期零 `SetArea`。**0.18.0 曾分上下两幅各 3 人，2026-12-07 用户否掉，0.18.3 回到单幅（16 行 × 8 档 = 127 档共用一套坐标系）；图例点选 = 只画选中的那几条，纵轴按可见集合重算。0.18.4 起每列从基线（0）填到数值（柱状，柱顶=值）；0.18.5 起列值 = 这一列末尾往前 6 秒的伤害和，与「峰/均」同口径，曲线最高点就是峰；**0.18.6 起一列按柱高从高到低叠（先算 `owner[r][c]`，同格归这一列最矮的那个系列），最矮的压在最上面，不再被最高的整列吃掉；本场 0 输出的人不参与绘制**；0.19.1 起字形改由「这一列最高的那根填到这一格哪儿」决定——整格填满画 `█`、分数块只留在某列柱顶（以前矮的柱顶用 `▄`/`▁` 会把别人整格抠成黑缝，最矮那条只到 0–6 档时正好抢走基线那格，整行成一条细线，看着像下方空着）；**0.20.1 起空列从 ASCII 空格换成 `U+3000` 全角空格**（中文 TTF 里空格只有 0.5em、块字符 1em，每行会按空格数各自压缩 → 行间错位、柱子中间出现竖向黑缝，这才是「黑色空洞」的主因），横轴 3 个刻度也改成「共用一个 `area 196 391 660 18` + 左对齐 + 1em 空白顶到列上」，曲线 label 宽 614 → 660 防折行 |
 | 多语言 | `lang/*/ui.tra` + `lang/ui_keys.tsv` 是翻译源；构建期由 `scripts/build_gscs_i18n.py` 编成 `lua/M_GSCSZH.lua`（zh_CN）/ `M_GSCSEN.lua`（en_US），即 `M_GSCS` + 2 位语言代码。文件名必须 ≤8 字符——引擎的 M_ 自动加载是 `Infinity_GetFilesOfType("lua")` + `Infinity_DoFile`，按 resref 走，长名字会被截断。运行期两份表都随包，按 `Infinity_GetINIString("Language","Text")` 选，缺 key 回退另一语言；不依赖 io |
 | 帮助页 | `view == "help"` 的第六视图（不进 `VIEW_SET`），右下 `?` 开关；help 下表格/曲线函数返回空串。**0.20.0 起一页一段**：左侧 4 个可点子项（视图/操作/数据定义/口径，15pt，选中 `▼` 其余 `▶`，`enabled "gsCombatStats_HelpVis()"` 只在帮助页存在、因此必须声明在队员行之后）、右侧段标题 17pt + 正文 16pt 共 8 行（最长的一段），`?` 放大到 20pt / `800 432 44 28`。正文元素仍写在列头之前，否则会挡表格 |
-| **会话结束** | 三层：① 挂 `WORLD_ACTIONBAR` 的 `onClose`（`EEex_Menu_Find` + `Get/SetItemFunction`，先收面板再调原回调）——HUD 一收就跟着收，最早；② `EEex_GameState_AddDestroyedListener` 里 `Infinity_PopMenu` 兜底；③ `EEex_GameState_AddInitializedListener` 清新会话脏栈。面板函数在 `meta.loaded == false` 时不碰任何引擎对象 |
+| **会话结束** | 三层：① 挂 `WORLD_ACTIONBAR` 的 `onClose`（`EEex_Menu_Find` + `Get/SetItemFunction`，先收面板再调原回调）——HUD 一收就跟着收，最早，**这一层可以调 UI**（界面还活着）；② `EEex_GameState_AddDestroyedListener` **只清内存、不调任何 UI**（回调时机是「引擎已清理完会话」，`IsMenuOnStack`/`PopMenu` 可能落到已拆的界面栈上，0.90.6 的崩溃就出在这里），置 `pendingPop`，留到读档后第一次按键再收；③ `EEex_GameState_AddInitializedListener` 清新会话脏栈。另：**快速读档不走「回主菜单」那条路**，面板会跨读档存活到新会话，所以 0.90.5 起渲染路径彻底不碰引擎（见「频率」一行） |
 
 **曲线方案演变（2026-12-04 核对源码；2026-12-06 改版）**：下面这组依据对应 0.11–0.13 的
 60 柱 template 方案；0.14.0 已拆掉实例注入，改成字符分层（见 `开发说明.md` 的曲线小节）。

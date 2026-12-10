@@ -17,7 +17,7 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.90.3"
+gscs.VERSION = "0.90.7"
 
 ------------------------------------------------------------
 -- 多语言取词
@@ -267,8 +267,12 @@ local MAX_TAG = 8
 -- 0.25.x 及以前写死 1000：30 fps 下时长少算 10%、DPR 多报 11%；
 -- 60 fps 下时长算长 1.8 倍、DPR 掉到 0.56 —— 就是「高帧率 DPR 减半」那个 bug。
 -- 暂停时 m_gameTime 停走，所以时间轴仍然只用这个时钟（暂停不计、走位计入）。
--- 真实值由 gsCombatStats_RefreshTickScale() 在 install / 每场开始时按帧率设置，
--- gsCombatStats_CalibSample() 再用 SDL 毫秒（Infinity_GetClockTicks）做实测纠错。
+-- 真实值由 gsCombatStats_RefreshTickScale() 在 install / 每场开始时按帧率设置。
+--
+-- ⚠️ 不要用 SDL 毫秒（Infinity_GetClockTicks）反推这个比例：游戏时钟本身随帧率加速
+--   （m_gameTime 每秒涨 帧率/2），60 fps 下 ticks/真实秒 ≈ 3600 而 ticks/游戏秒 = 1800；
+--   实测值恒等于「帧率²」= 答案 × 帧率/30，还原它要先知道帧率，那不如直接读配置。
+--   （0.26.0–0.90.3 试过「差 15% 以实测为准」，把 1800 抬成 3600，0.90.4 整段删掉。）
 local TICKS_PER_SEC = 900               -- 30 fps 的引擎默认值；见上面的推导
 local BATTLE_GAP = 45 * TICKS_PER_SEC   -- 45 s 无伤害且引擎也说结束，才考虑切场（兜底阈值）
 local BATTLE_MAX_IDLE = 300 * TICKS_PER_SEC -- 5 min：引擎一直说「还在打」时的硬上限
@@ -403,9 +407,8 @@ end
 --   否则 60 fps 下 45 s 会变成 25 s 真实时间。
 --   helper 写成全局：主 chunk 的 local 名额已经用满 200。
 ------------------------------------------------------------
-gscs.TICK_SCALE = 0   -- > 0 = 手写比例（ticks/秒），跳过「30×帧率」与实测校准
+gscs.TICK_SCALE = 0   -- > 0 = 手写比例（ticks/秒），跳过「30×帧率」
 gscs.iniFps = 30      -- 上次从 Baldur.lua 读到的 Maximum Frame Rate
-gscs.calib = { t = 0, clock = 0, n = 0, hist = {}, tps = 0 }
 
 function gsCombatStats_SetTickScale(tps, why)
 	tps = math.floor((tonumber(tps) or 0) + 0.5)
@@ -433,16 +436,17 @@ function gsCombatStats_SetTickScale(tps, why)
 		battle.maxSec = 0
 		rebound = true
 	end
-	note(string.format("[gscs] 时钟比例 %d → %d ticks/s（%s；帧率≈%d）%s",
-		old, tps, tostring(why), math.floor(tps / 30 + 0.5),
-		rebound and "；本场曲线重算" or ""))
+	note(string.format("[gscs] 时钟比例 %d → %d ticks/s（%s）%s",
+		old, tps, tostring(why), rebound and "；本场曲线重算" or ""))
 	return true
 end
 
 function gsCombatStats_TickScale() return TICKS_PER_SEC end
 
--- 按「帧率选项」定比例；实测值（calib.tps）与它差 15% 以上时以实测为准
--- （有些安装下 TIMER_UPDATES_PER_SECOND 不跟帧率选项，见文件顶部）。
+-- 按「帧率选项」定比例：ticks/游戏秒 = 30 × 帧率。
+-- 不做任何「实测校准」：SDL 毫秒量的是真实秒，游戏时钟在 60 fps 下比真实时间快一倍，
+-- 实测值恒等于「帧率²」= 答案 × 帧率/30，无法反过来当输入。
+-- 读不到帧率选项时按 30（900）；手写 gscs.TICK_SCALE 仍然优先。
 function gsCombatStats_RefreshTickScale()
 	local fps, iniOk
 	if type(Infinity_GetINIString) == "function" then
@@ -450,86 +454,18 @@ function gsCombatStats_RefreshTickScale()
 		if ok then fps, iniOk = tonumber(v), true end
 	end
 	if not fps or fps < 1 or fps > 500 then fps, iniOk = 30, false end
-	local CAL = gscs.calib
-	if fps ~= (gscs.iniFps or 30) then
-		-- 玩家改了帧率选项：之前的实测值对应旧环境，作废
-		CAL.n, CAL.hist, CAL.tps = 0, {}, 0
-	end
 	gscs.iniFps = fps
 	local base = 30 * fps
-	-- 读不到 ini（fps 落到默认 30）时，拿本档上次校准/写入的值起步
-	if not iniOk and (CAL.tps or 0) == 0 then
-		local stored = safeGetInt("gsdmg_tps")
-		if stored and stored >= 100 and math.abs(stored - base) > base * 0.15 then
-			CAL.tps = stored
-		end
-	end
 	local tps, why
 	if (gscs.TICK_SCALE or 0) > 0 then
 		tps, why = gscs.TICK_SCALE, "手写 TICK_SCALE"
-	elseif (CAL.tps or 0) > 0 and math.abs(CAL.tps - base) > base * 0.15 then
-		tps, why = CAL.tps, string.format("实测校准（帧率选项 %d）", fps)
-	else
+	elseif iniOk then
 		tps, why = base, string.format("30×帧率 %d", fps)
+	else
+		tps, why = base, "帧率选项读不到，按 30 fps"
 	end
 	gsCombatStats_SetTickScale(tps, why)
 	return TICKS_PER_SEC
-end
-
--- 用 Infinity_GetClockTicks()（SDL_GetTicks，真实毫秒、暂停照走）反推 ticks/秒。
--- 暂停 / 加载 / 掉帧只会让「Δticks / Δclock」变小，所以取窗口最大值就能逼出真值；
--- 但「休息 / 剧情跳时间」会让 tick 单次暴涨，所以要求**最近 5 个窗口里的前两名互相印证**
--- （差 ≤ 10%）才采纳：真值是每个窗口都重复出现的，一次性暴涨不会重复。
--- 抬高要两个窗口（暂停不可能造出高值），压低要 5 个窗口。
-function gsCombatStats_CalibSample(now)
-	local CAL = gscs.calib
-	if not CAL or (gscs.TICK_SCALE or 0) > 0 then return end
-	if type(Infinity_GetClockTicks) ~= "function" then return end
-	local ok, clk = pcall(Infinity_GetClockTicks)
-	if not ok or type(clk) ~= "number" then return end
-	if CAL.clock == 0 or now < CAL.t or clk < CAL.clock then
-		CAL.t, CAL.clock = now, clk
-		return
-	end
-	local dt, dc = now - CAL.t, clk - CAL.clock
-	if dc < 2000 then return end          -- 窗口至少 2 s，太小受抖动影响
-	CAL.t, CAL.clock = now, clk
-	if dt <= 0 then return end
-	local r = dt * 1000 / dc
-	if r < 300 or r > 6000 then return end -- 10–200 fps 之外一律当异常（跳时间不会像正常比例）
-	CAL.n = CAL.n + 1
-	CAL.hist[(CAL.n - 1) % 5 + 1] = r
-	local best, second = 0, 0
-	for i = 1, 5 do
-		local v = CAL.hist[i]
-		if v then
-			if v > best then second, best = best, v
-			elseif v > second then second = v end
-		end
-	end
-	if second < best * 0.9 then return end -- 只有一次高值（休息/跳时间），不算数
-	local base = 30 * (gscs.iniFps or 30)
-	local raise = best > base * 1.15
-	local lower = (CAL.n >= 5) and best < base * 0.85
-	if not (raise or lower) then return end
-	local snapped = math.floor(best / 30 + 0.5) * 30
-	CAL.n, CAL.hist = 0, {}
-	if snapped == TICKS_PER_SEC then
-		CAL.tps = snapped
-		return
-	end
-	note(string.format("[gscs] 时间轴实测 %.0f ticks/s（基准 %d）→ 采信实测",
-		best, base))
-	CAL.tps = snapped
-	gsCombatStats_SetTickScale(snapped, "实测校准")
-end
-
--- 会话销毁（回主菜单 / 读档 / 退游戏）时丢掉采样状态：窗口基线、计数、直方图。
--- 刻意保留 CAL.tps —— 那是「这套游戏配置下学到的比例」，回主菜单/读档并不会改帧率，
--- 留着能让读档后的第一场就用对比例；玩家真改了帧率时 RefreshTickScale 会自己作废它。
-function gsCombatStats_ResetCalib()
-	gscs.calib.t, gscs.calib.clock = 0, 0
-	gscs.calib.n, gscs.calib.hist = 0, {}
 end
 
 -- 有没有「正在进行的世界会话」：主菜单/读档中取不到可见区域。
@@ -698,7 +634,20 @@ end
 ------------------------------------------------------------
 local function nowTicks()
 	local ok, t = pcall(Infinity_GetGameTicks)
-	if ok and type(t) == "number" then return t end
+	if ok and type(t) == "number" then
+		gscs.lastEngineTick = t   -- 缓存一份给渲染路径用（见下面的 UiMs）
+		return t
+	end
+	return gscs.lastEngineTick or 0
+end
+
+-- 渲染节流用的时钟：os.clock 是 Lua 自己的，**不碰引擎**。
+-- .menu 的元素函数每帧都会被引擎拉一次，读档/换会话期间也照样拉；
+-- 那段窗口里 Infinity_GetGameTicks / EEex_Area_GetVisible / 精灵指针都不保证有效，
+-- 所以渲染路径只许用它，不许用 nowTicks()。单位毫秒。
+function gsCombatStats_UiMs()
+	local ok, v = pcall(os.clock)
+	if ok and type(v) == "number" then return math.floor(v * 1000) end
 	return 0
 end
 
@@ -865,7 +814,10 @@ local function refreshTeam()
 		local sprite
 		pcall(function() sprite = EEex_Sprite_GetInPortrait(i) end)
 		if sprite then
-			infos[#infos + 1] = { slot = i, sprite = sprite, base = baseTag(sprite) }
+			-- 名字在这里取一次存下来：面板是每帧求值的，渲染时再去读精灵
+			-- 就会在读档窗口里碰到正在释放的对象。
+			infos[#infos + 1] = { slot = i, sprite = sprite, base = baseTag(sprite),
+				name = displayNameOf(sprite) }
 		end
 	end
 
@@ -1052,8 +1004,6 @@ local function endBattle(promote)
 end
 
 local function tickBattle(now, area)
-	-- 心跳顺带做时钟校准：伤害 / 治疗事件本来就会走到这里，不额外加载体
-	gsCombatStats_CalibSample(now)
 	if not battle.active then return end
 	if area ~= "" and battle.area ~= "" and area ~= battle.area then
 		endBattle(false)   -- 换图：丢弃本场
@@ -1812,6 +1762,7 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 					if not bucket then bucket = {}; battle.sec[contribTag] = bucket end
 					bucket[sec] = (bucket[sec] or 0) + taken
 					if sec > battle.maxSec then battle.maxSec = sec end
+					gsCombatStats_SparkInvalidate()   -- 曲线缓存作废，下一次性求值重画
 				end
 				-- 最高单次：用出口值（含溢出），不是 HP 差
 				local outAmt = effect.m_effectAmount or 0
@@ -2501,7 +2452,7 @@ end
 
 local function sortValue(info)
 	local key = gscs.sortKey
-	if key == "name" then return displayNameOf(info.sprite) end
+	if key == "name" then return info.name or "" end
 	if key == "taken" then
 		local _, taken = viewSet()
 		local k = taken[info.tag]
@@ -2528,7 +2479,7 @@ local function rebuildOrder()
 		return va < vb
 	end)
 	for i = 1, SLOT_COUNT do order[i] = list[i] end
-	PTIME.order = nowTicks()
+	PTIME.order = gsCombatStats_UiMs()
 end
 
 -- 轮伤（DPR）：一轮 = 6 秒 = ROUND_SEC 个 1 秒桶。
@@ -2584,7 +2535,8 @@ end
 --   累计 → MX.team（实时含本场，单调取大）；本场 / 上一场 → 各自的表
 --   类型视图（best）→ 三档取大，与 allTimePeakTag 同口径
 function MX.hit.pick(scope, tag)
-	MX.hit.settle(nowTicks())
+	-- 渲染路径会调这里：settle 只用手头缓存的引擎 tick，不现读（见 nowTicks / UiMs）
+	MX.hit.settle(gscs.lastEngineTick or 0)
 	local s, st, g, gt = 0, 0, 0, 0
 	local function take(r)
 		if not r then return end
@@ -2656,7 +2608,7 @@ local function rebuildTypes()
 		typeRest = typeRest + vals[typeList[i]]
 		typeRestCount = typeRestCount + 1
 	end
-	PTIME.type = nowTicks()
+	PTIME.type = gsCombatStats_UiMs()
 end
 
 ------------------------------------------------------------
@@ -2917,10 +2869,17 @@ end
 
 function SPARK.refresh()
 	if gscs.view ~= "graph" then return end
-	local now = nowTicks()
-	if now - SPARK.at < TICKS_PER_SEC / 2 and SPARK.at ~= 0 then return end
+	-- 渲染路径：只用 UiMs，不碰引擎时钟（原因见 gsCombatStats_UiMs）
+	local now = gsCombatStats_UiMs()
+	if now - SPARK.at < 500 and SPARK.at ~= 0 then return end
 	SPARK.at = now
 	SPARK.build()
+end
+
+-- 曲线缓存作废：数据一变就调（秒桶写入处），下一次性求值立刻重画。
+-- 渲染路径的 500 ms 节流只是「没人改数据时也别每帧重建」，不是数据可见性上限。
+function gsCombatStats_SparkInvalidate()
+	SPARK.at = 0
 end
 
 -- .menu 里 96 个 label（6 人 × 16 行）都调这一个：gsCombatStats_Spark(series, row)
@@ -2931,7 +2890,7 @@ function gsCombatStats_Spark(s, row)
 	local lines = SPARK.cache[s]
 	local out = (lines and lines[row]) or ""
 	if gscs.DEBUG_SPARK and s == 0 and row == 0 then
-		local now = nowTicks()
+		local now = gsCombatStats_UiMs()
 		if now - SPARK.dbgAt >= 2000 then
 			SPARK.dbgAt = now
 			local marks = 0
@@ -2991,7 +2950,7 @@ function gsCombatStats_SparkLegend(c)
 	local info = infoOfTag(SPARK.colorTag[c])
 	if not info then return "" end
 	local pick = SPARK.sel[c] and "▶ " or "■ "
-	return pick .. displayNameOf(info.sprite)
+	return pick .. (info.name or "?")
 end
 
 function gsCombatStats_PanelHas(i)
@@ -3033,7 +2992,7 @@ function gsCombatStats_PanelName(i)
 	end
 	local info = panelInfo(i)
 	if not info then return "" end
-	return displayNameOf(info.sprite)
+	return info.name or ""
 end
 
 -- 面板数字：四位以内直接显示，再大换 K / M / B（纯 ASCII，出多语言不用翻译单位）。
@@ -3114,14 +3073,15 @@ end
 function gsCombatStats_PanelTitle()
 	local view = gscs.view
 	local label = viewLabel(view)
-	-- 会话已销毁（退出到主菜单）时不能碰引擎对象，否则面板还会被画一帧就崩
-	if not meta.loaded then loadAcc() end
+	-- 渲染路径（.menu 每帧求值）**禁止碰引擎**：读档/换会话期间这里照样被拉，
+	-- 那时 Infinity_GetGameTicks / EEex_Area_GetVisible / 精灵指针都不保证有效。
+	-- 所以：① 不在这里补读 GAM（改由事件路径和按 F8 时读）；② 时间只用 UiMs。
+	-- 队伍扫描（refreshTeam）与读档补读都已经挪到事件路径 / gsCombatStats_PanelOpen。
 	if not meta.loaded then return label end
-	-- 每帧都会求值：队伍扫描 / 排序 / 类型明细都限到 1 秒一次
-	local now = nowTicks()
-	if now - PTIME.panel >= TICKS_PER_SEC then
+	-- 只做纯 Lua 的重排：数据变了（事件路径刷新过 slotInfo）这里才跟着换顺序
+	local now = gsCombatStats_UiMs()
+	if now - PTIME.panel >= 1000 then
 		PTIME.panel = now
-		refreshTeam()
 		rebuildOrder()
 		if view == "type" then rebuildTypes() end
 	end
@@ -3141,7 +3101,7 @@ function gsCombatStats_PanelTitle()
 			end
 		end
 		local sv, st = MX.hit.pick("best", info.tag)
-		return gsCombatStats_TF("title.type", label, displayNameOf(info.sprite),
+		return gsCombatStats_TF("title.type", label, info.name or "?",
 			pos, n, gsCombatStats_Num(allTimePeakTag(info.tag)), MX.hit.text(sv, st))
 	end
 
@@ -3193,9 +3153,9 @@ function gsCombatStats_PanelFooter()
 		local info = focusInfo()
 		if not info then return gsCombatStats_T("misc.no_member") end
 		if typeRestCount == 0 then
-			return gsCombatStats_TF("footer.type.all", displayNameOf(info.sprite), #typeList)
+			return gsCombatStats_TF("footer.type.all", info.name or "?", #typeList)
 		end
-		return gsCombatStats_TF("footer.type.rest", displayNameOf(info.sprite),
+		return gsCombatStats_TF("footer.type.rest", info.name or "?",
 			typeRestCount, gsCombatStats_Num(typeRest))
 	end
 	local _, _, _, _, _, sum = viewSet()
@@ -3437,7 +3397,15 @@ function gsCombatStats_PanelOpen()
 	end
 	if type(Infinity_PushMenu) ~= "function" then return "" end
 	if panelOnStack() then return "" end
-	PTIME.panel = 0   -- 下一次求值立刻刷新队伍
+	-- 按 F8 是「安全时机」：补读 GAM、扫队伍都在这里做。
+	-- 渲染路径（每帧）不许碰引擎，所以它只读这里留下的内存快照。
+	if not meta.loaded then loadAcc() end
+	if meta.loaded then
+		refreshTeam()
+		rebuildOrder()
+		if gscs.view == "type" then rebuildTypes() end
+	end
+	PTIME.panel = 0        -- 打开后第一帧再按新数据重排一次
 	SPARK.at = 0           -- 曲线也立刻重画一次
 	pcall(Infinity_PushMenu, PANEL_NAME)
 	gscs.panelOpen = true
@@ -3452,20 +3420,23 @@ function gsCombatStats_PanelClose()
 	return ""
 end
 
--- 退出到主菜单 / 读档 / 关游戏时调用：引擎已经清掉会话，但菜单栈还留着，
--- 面板会挂在主菜单上，下次进游戏点一下就崩。所以先把它弹掉再放掉状态。
+-- HUD 收起（回主菜单 / 读档 / 关界面）时收面板。
+-- ⚠️ 只在「会话还活着」时调（HUD 的 onClose 那条路）。会话销毁回调里一律不碰 UI：
+-- 那时界面栈可能已经拆了，Infinity_IsMenuOnStack / Infinity_PopMenu 都可能落到已释放的对象上。
 function gsCombatStats_PanelForceClose(reason)
-	local wasOpen = panelOnStack()
-	if wasOpen and type(Infinity_PopMenu) == "function" then
+	local onStack = panelOnStack()
+	local popped = false
+	if onStack and type(Infinity_PopMenu) == "function" then
 		local ok, err = pcall(Infinity_PopMenu, PANEL_NAME)
+		popped = ok
 		if not ok then print("[gscs] 强制收起面板失败：" .. tostring(err)) end
 	end
 	gscs.panelOpen = false
 	PTIME.panel = 0
-	if wasOpen then
-		note("[gscs] 会话结束：收起面板（" .. tostring(reason) .. "）")
-	end
-	return wasOpen
+	-- 无条件记一行：崩溃后靠它判断「收面板这一步到底有没有跑到、有没有弹」
+	note(string.format("[gscs] 收面板（%s）：onStack=%s popped=%s",
+		tostring(reason), tostring(onStack), tostring(popped)))
+	return onStack
 end
 
 function gsCombatStats_PanelToggle()
@@ -3686,15 +3657,18 @@ end
 
 ------------------------------------------------------------
 -- 会话销毁（回主菜单/退游戏/读档）：
--- 先把面板从菜单栈上摘下来（否则会挂在主菜单上，下次进游戏点一下就崩），
--- 再清内存；下次进游戏重新从 GAM 读。
+-- 这里**只清内存，不碰 UI/引擎**——回调时机是「引擎已经清理完会话」，
+-- 界面栈可能已经拆掉，Infinity_IsMenuOnStack / Infinity_PopMenu 都会落到已释放对象上
+-- （2026-12-11 快速读档必崩就是这一步：先调 UI 再清内存）。
+-- 残留面板留到下一次安全时机收：读档后第一次按键，或用户按 F8（PanelToggle 会先关）。
 ------------------------------------------------------------
 if type(EEex_GameState_AddDestroyedListener) == "function" then
 	EEex_GameState_AddDestroyedListener(function()
-		local ok, err = pcall(gsCombatStats_PanelForceClose, "destroyed")
-		if not ok then print("[gscs] 会话销毁收面板出错：" .. tostring(err)) end
+		note("[gscs] 会话销毁：清内存（面板待收）")
+		gscs.pendingPop = true
+		gscs.panelOpen = false
+		PTIME.panel = 0
 		resetMemory()
-		gsCombatStats_ResetCalib()   -- 时间轴校准的窗口基线/直方图跨会话没有意义
 		SPARK.cache = {}
 		SPARK.at = 0
 		SPARK.colorOfTag = {}
@@ -3703,6 +3677,7 @@ if type(EEex_GameState_AddDestroyedListener) == "function" then
 		SPARK.selOrder = {}
 		slotInfo = {}
 		teamTags = {}
+		note("[gscs] 会话销毁：内存已清")
 	end)
 end
 
@@ -3729,6 +3704,18 @@ local F8 = (SDL_Keycode and SDL_Keycode.SDLK_F8) or 0x40000041
 local F9 = (SDL_Keycode and SDL_Keycode.SDLK_F9) or 0x40000042
 if type(EEex_Key_AddPressedListener) == "function" then
 	EEex_Key_AddPressedListener(function(key)
+		-- 读档后第一次按键：把可能残留的旧面板收掉（会话销毁回调里不能做的 UI 调用挪到这里）。
+		-- 先问引擎在不在栈上：面板一般随世界界面一起销毁，没事就别盲弹。
+		if gscs.pendingPop then
+			gscs.pendingPop = false
+			if type(Infinity_IsMenuOnStack) == "function" and type(Infinity_PopMenu) == "function" then
+				local ok, on = pcall(Infinity_IsMenuOnStack, PANEL_NAME)
+				if ok and (on == true or on == 1) then
+					pcall(Infinity_PopMenu, PANEL_NAME)
+					note("[gscs] 清残留面板（读档后首次按键）")
+				end
+			end
+		end
 		if key == F8 then
 			local ok, err = pcall(gsCombatStats_PanelToggle)
 			if not ok then print("[gscs] 面板开关出错：" .. tostring(err)) end

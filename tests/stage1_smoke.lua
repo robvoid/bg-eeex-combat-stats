@@ -36,11 +36,9 @@ end
 local G_ticks = 1000000            -- Infinity_GetGameTicks 的单位（30 fps 下 900/s，60 fps 下 1800/s）
 function Infinity_GetGameTicks() return G_ticks end
 
--- 帧率选项 + SDL 毫秒：时间轴缩放与实测校准用（12e）。
+-- 帧率选项：时间轴缩放（12e）用。
 -- Infinity_GetINIString 的实现在下面「语言」那段（同一个桩要同时答 Language 与 Frame Rate）。
 local G_iniFps = "30"
-local G_clock = 0
-function Infinity_GetClockTicks() return G_clock end
 
 local G_area = "AR0001"
 local G_song = 0
@@ -193,7 +191,7 @@ gs.BATTLE_QUIET = 0
 -- 削弱层 0.23.1 起默认开启；桩测要的是原始伤害数字，这里关掉（它有自己的 stage2）
 gs.NERF_ENABLED = false
 -- 时间轴：老用例的 tick 数都按「1 秒 = 1000 tick」写的，这里把比例钉死；
--- 比例本身的用例（帧率 60 → 1800、实测校准）在 12e 单独把 TICK_SCALE 放回 0 再测。
+-- 比例本身的用例（帧率 60 → 1800、校准只诊断）在 12e 单独把 TICK_SCALE 放回 0 再测。
 gs.TICK_SCALE = 1000
 gsCombatStats_SetTickScale(1000, "桩测固定 1000")
 assert(gs.installed == true, "钩子未安装")
@@ -765,11 +763,22 @@ expect("面板：打开后在栈上", gsCombatStats_PanelIsOpen() == true)
 gsCombatStats_PanelToggle()
 expect("面板：再切换应关闭", gsCombatStats_PanelIsOpen() == false)
 
--- 退出会话时必须把面板弹掉（否则会挂在主菜单上，下次进游戏崩）
+-- 退出会话：**销毁回调里不许碰 UI**（那时界面栈可能已拆，IsMenuOnStack/PopMenu 会落到已释放对象上）。
+-- 只清内存 + 置「待收」标志，残留面板留到下一次安全时机（按键）再收。
 gsCombatStats_PanelOpen()
 expect("退出前：面板在栈上", gsCombatStats_PanelIsOpen() == true)
+local uiCalls = 0
+local realIsOn, realPop = Infinity_IsMenuOnStack, Infinity_PopMenu
+Infinity_IsMenuOnStack = function(n) uiCalls = uiCalls + 1 return realIsOn(n) end
+Infinity_PopMenu = function(n) uiCalls = uiCalls + 1 return realPop(n) end
 listeners.destroyed()
-expect("退出会话：面板被强制收起", gsCombatStats_PanelIsOpen() == false)
+expect("退出会话：销毁回调里零 UI 调用", uiCalls == 0, tostring(uiCalls) .. " 次")
+expect("退出会话：本地标志已复位", gs.panelOpen == false)
+listeners.key(0x41)   -- 非 F8：读档后首次按键 → 收残留面板
+expect("首次按键：残留面板被收掉", gsCombatStats_PanelIsOpen() == false)
+expect("首次按键：清残留时确实调了 PopMenu", uiCalls > 0, tostring(uiCalls))
+Infinity_IsMenuOnStack = realIsOn
+Infinity_PopMenu = realPop
 
 -- 就算上一局异常退出留了脏栈，新会话初始化也要清掉
 G_panelStack["GSCS_Menu"] = true
@@ -917,7 +926,8 @@ expect("分人曲线：排序后颜色仍跟人", legBefore == legAfter and legB
 -- 10g2) 叠放次序：一列按柱高从高到低叠，最矮的压在最上面
 --       （柱子从基线填满，最高的那根会占住整列，谁后画谁看得到）
 S().sec["u13"] = { [0] = 3, [1] = 3, [2] = 3, [3] = 3, [4] = 3, [5] = 3 }
-G_ticks = G_ticks + 1000          -- 过掉曲线 0.5 s 的刷新节流
+-- 曲线缓存按「真实时间 500ms / 数据变化」失效；这里直接改 sec 表，显式作废一次
+gsCombatStats_SparkInvalidate()
 battle.lastTick = G_ticks
 local function colorOfName(name)
 	for c = 0, 5 do
@@ -1435,63 +1445,26 @@ expect("1800 下只给 5400 tick → 3 秒（写死 1000 会算成 5.4 s）",
 	math.abs(dHalf - 3) < 0.01, tostring(dHalf))
 expect("1800 下 5400 tick 只到第 3 桶", sHalf == 3, tostring(sHalf))
 
--- 实测校准：帧率选项说 30（900），但 SDL 毫秒显示实际是 1800 → 以实测为准。
--- 暂停只会让比值变小，所以「窗口最大值」可以放心采信；但要求两个窗口互相印证，
--- 免得「休息 / 剧情跳时间」那种一次性 tick 暴涨把比例带偏。
+-- 校准整段删掉（0.90.4）：墙钟量的是真实秒，60 fps 下游戏时钟比真实时间快一倍，
+-- 实测值恒等于「帧率²」= 答案 × 帧率/30，无法反过来当输入。这里锁「配置说了算」。
 gs.TICK_SCALE = 0
-G_iniFps = "30"
-gsCombatStats_RefreshTickScale()
-gsCombatStats_SetTickScale(900, "桩测 900")
-G_ticks = 200000
-G_clock = 1000
-gsCombatStats_CalibSample(G_ticks)             -- 记起点
-for _ = 1, 2 do
-	G_clock = G_clock + 3000                   -- 过 3 秒墙钟
-	G_ticks = G_ticks + 3 * 1800               -- 涨 5400 → 1800/s
-	gsCombatStats_CalibSample(G_ticks)
-end
-expect("实测 1800 与基准 900 差太多 → 采信实测", gsCombatStats_TickScale() == 1800,
-	tostring(gsCombatStats_TickScale()))
-
--- 暂停窗口（墙钟走了、tick 没走）不能把比例压低
-gsCombatStats_SetTickScale(900, "桩测再压一次")
-G_clock = G_clock + 5000
-gsCombatStats_CalibSample(G_ticks)
-expect("暂停窗口不会把比例改小", gsCombatStats_TickScale() == 900,
-	tostring(gsCombatStats_TickScale()))
-
--- 反向：帧率选项说 60（基准 1800），实测一直是 900（TIMER_UPDATES_PER_SECOND 没跟帧率）
--- → 5 个窗口后以实测为准
 G_iniFps = "60"
-gsCombatStats_RefreshTickScale()               -- 帧率变了 → 之前的实测作废，回到 1800
-gsCombatStats_SetTickScale(1800, "桩测 1800")
-G_ticks = 300000
-G_clock = 10000
-gsCombatStats_CalibSample(G_ticks)
-for _ = 1, 5 do
-	G_clock = G_clock + 2000
-	G_ticks = G_ticks + 2 * 900                -- 2 秒涨 1800 → 900/s
-	gsCombatStats_CalibSample(G_ticks)
-end
-expect("基准 1800、实测一直 900 → 5 个窗口后压低", gsCombatStats_TickScale() == 900,
+gsCombatStats_RefreshTickScale()
+expect("60 fps → 1800，且没有校准入口了",
+	gsCombatStats_TickScale() == 1800
+		and rawget(_G, "gsCombatStats_CalibSample") == nil
+		and rawget(_G, "gsCombatStats_ResetCalib") == nil,
 	tostring(gsCombatStats_TickScale()))
 
 -- 收尾：恢复老用例的 1000
 gs.TICK_SCALE = 1000
 gsCombatStats_SetTickScale(1000, "桩测固定 1000")
 G_iniFps = "30"
-G_clock = 0
 
 ------------------------------------------------------------
 -- 13) 没有会话（主菜单/未进游戏）时 F9 不炸、不污染 loaded
 ------------------------------------------------------------
--- 会话销毁要清掉校准采样状态（窗口基线 / 直方图），否则上个会话的窗口会跨档
-gs.calib.t, gs.calib.clock, gs.calib.n, gs.calib.hist = 123, 456, 3, { 900 }
 listeners.destroyed()
-expect("会话销毁清掉 calib 采样状态",
-	gs.calib.t == 0 and gs.calib.clock == 0 and gs.calib.n == 0
-		and next(gs.calib.hist) == nil,
-	tostring(gs.calib.t) .. "/" .. tostring(gs.calib.clock) .. "/" .. tostring(gs.calib.n))
 G_fail = true
 output = {}
 gsCombatStats_Dump()
@@ -1580,6 +1553,49 @@ local w4 = G_writes
 hit(makeEffect({ flags = 8 * 65536, amt = 4 }), heroX, enemyX, 88)   -- flush #2
 local dw = G_writes - w4
 expect("差量写：一次 flush 只写变过的键", dw > 0 and dw <= 8, tostring(dw))
+
+------------------------------------------------------------
+-- 17) 渲染路径不许碰引擎（2026-12-11 读档崩溃的回归测试）
+--     .menu 的元素函数每帧都被引擎拉一次，读档时也照样拉；那时
+--     Infinity_GetGameTicks / EEex_Area_GetVisible / 精灵指针都不保证有效。
+--     这条测试把三类引擎读数全部换成「一调就报错」，渲染入口必须照样跑完。
+------------------------------------------------------------
+local realTicks, realArea, realPortrait = Infinity_GetGameTicks, EEex_Area_GetVisible, EEex_Sprite_GetInPortrait
+local engineCalls = 0
+Infinity_GetGameTicks = function() engineCalls = engineCalls + 1 error("引擎时钟不可用") end
+EEex_Area_GetVisible = function() engineCalls = engineCalls + 1 error("可见区域不可用") end
+EEex_Sprite_GetInPortrait = function() engineCalls = engineCalls + 1 error("精灵不可用") end
+
+local renderOk = true
+local renderErr = nil
+local function tryRender(fn)
+	local ok, err = pcall(fn)
+	if not ok then renderOk = false; renderErr = tostring(err) end
+end
+
+local views = { "acc", "cur", "last", "type", "graph", "help" }
+for _, v in ipairs(views) do
+	tryRender(function() gsCombatStats_SetView(v) end)
+	tryRender(gsCombatStats_PanelTitle)
+	tryRender(gsCombatStats_PanelFooter)
+	tryRender(function() return gsCombatStats_PanelHas(0) end)
+	tryRender(function() return gsCombatStats_PanelName(0) end)
+	tryRender(function() return gsCombatStats_PanelOut(0) end)
+	tryRender(function() return gsCombatStats_PanelTaken(0) end)
+	tryRender(function() return gsCombatStats_PanelHeal(0) end)
+	tryRender(function() return gsCombatStats_Spark(0, 0) end)
+	tryRender(function() return gsCombatStats_SparkY(0) end)
+	tryRender(function() return gsCombatStats_SparkX(0) end)
+	tryRender(function() return gsCombatStats_SparkLegend(0) end)
+end
+
+expect("渲染路径：六个视图全部跑通", renderOk, renderErr)
+expect("渲染路径：一次引擎读数都没有", engineCalls == 0, tostring(engineCalls) .. " 次")
+gsCombatStats_SetView("acc")
+
+Infinity_GetGameTicks = realTicks
+EEex_Area_GetVisible = realArea
+EEex_Sprite_GetInPortrait = realPortrait
 
 ------------------------------------------------------------
 -- 结果
