@@ -21,6 +21,7 @@ print = function(s) output[#output + 1] = tostring(s) end
 
 local GLOBALS = {}
 local G_fail = false
+local G_writes = 0                 -- 真正调进 SetGlobalInt 的次数（落盘量）
 local G_reads = { ver = 0 }        -- 数一下「从 GAM 读 schema」发生了几次
 function EEex_GameState_GetGlobalInt(name)
 	if G_fail then error("no game") end
@@ -28,6 +29,7 @@ function EEex_GameState_GetGlobalInt(name)
 	return GLOBALS[name] or 0
 end
 function EEex_GameState_SetGlobalInt(name, value)
+	G_writes = G_writes + 1
 	GLOBALS[name] = value
 end
 
@@ -43,7 +45,9 @@ function Infinity_GetClockTicks() return G_clock end
 local G_area = "AR0001"
 local G_song = 0
 local G_enemy = 0
+local G_noArea = false            -- 模拟主菜单：拿不到可见区域
 function EEex_Area_GetVisible()
+	if G_noArea then return nil end
 	return {
 		m_resref = { get = function() return G_area end },
 		m_nBattleSongCounter = G_song,
@@ -1527,6 +1531,55 @@ expect("有回血照常写 HL 行", countLog("HL #") == hlBefore + 1,
 	tostring(countLog("HL #")) .. " vs " .. tostring(hlBefore + 1))
 expect("不再打 HL-IN 入口行", countLog("HL-IN") == 0, tostring(countLog("HL-IN")))
 gs.DEBUG_HEAL = false
+
+------------------------------------------------------------
+-- 16) 落盘安全：没有会话不碰 GAM；落盘只写变过的键
+------------------------------------------------------------
+-- 16a) 写入口有「会话」门：销毁后即使有人调 PutChanged 也不落盘
+listeners.destroyed()
+local w0 = G_writes
+gsCombatStats_PutChanged({}, 1, "gsdmg_gate_probe", 7)
+expect("无会话时不写 GAM", G_writes == w0, tostring(G_writes) .. " vs " .. tostring(w0))
+expect("无会话时不留下探测键", GLOBALS["gsdmg_gate_probe"] == nil)
+
+-- 16b) 时间轴比例在无会话时只记账，不写 gsdmg_tps（装钩子发生在主菜单）
+local tpsBefore = GLOBALS["gsdmg_tps"]
+gsCombatStats_SetTickScale(1200, "桩测：无会话")
+expect("无会话时不写 gsdmg_tps", GLOBALS["gsdmg_tps"] == tpsBefore,
+	tostring(GLOBALS["gsdmg_tps"]) .. " vs " .. tostring(tpsBefore))
+expect("无会话时把比例记成待落盘", gs.tpsPersist == true)
+gsCombatStats_SetTickScale(1000, "桩测：恢复 1000")
+
+-- 16c) 主菜单（拿不到可见区域）连读都不读 GAM：F9 不该在这里碰 m_pObjectGame
+G_noArea = true
+local r0 = G_reads.ver
+gsCombatStats_Dump()
+expect("无可见区域时不读 GAM", G_reads.ver == r0, tostring(G_reads.ver) .. " vs " .. tostring(r0))
+G_noArea = false
+
+-- 16d) 有会话后写入口恢复；同一个值不重写
+G_ticks = G_ticks + 300000
+S()                                  -- 补读一次，loaded=true
+local w1 = G_writes
+gsCombatStats_PutChanged({}, 1, "gsdmg_gate_probe", 7)
+expect("有会话时正常落盘", G_writes == w1 + 1 and GLOBALS["gsdmg_gate_probe"] == 7,
+	tostring(G_writes) .. " vs " .. tostring(w1))
+local w2 = G_writes
+local probeSent = { [1] = 7 }
+gsCombatStats_PutChanged(probeSent, 1, "gsdmg_gate_probe", 7)
+expect("同值不重写", G_writes == w2, tostring(G_writes) .. " vs " .. tostring(w2))
+
+-- 16e) 真实战斗：第一次 flush 建基线（全量一次），之后一次 flush 只碰变过的键
+local enemyX = makeSprite(-1, 100, "enemy")
+local heroX = makeSprite(0, 100, "CHARBASE", 0x11)
+hit(makeEffect({ flags = 8 * 65536, amt = 4 }), heroX, enemyX, 96)
+G_ticks = G_ticks + 6000
+hit(makeEffect({ flags = 8 * 65536, amt = 4 }), heroX, enemyX, 92)   -- flush #1
+G_ticks = G_ticks + 6000
+local w4 = G_writes
+hit(makeEffect({ flags = 8 * 65536, amt = 4 }), heroX, enemyX, 88)   -- flush #2
+local dw = G_writes - w4
+expect("差量写：一次 flush 只写变过的键", dw > 0 and dw <= 8, tostring(dw))
 
 ------------------------------------------------------------
 -- 结果

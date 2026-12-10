@@ -762,6 +762,11 @@ uuid 取不到 → resref 非空且不是 CHARBASE → tag = 小写、非 [a-z0-
   时间轴比例 1」，按需增长；
 - 只在事件里改内存，**每 5 s（`FLUSH_INTERVAL = 5 × TICKS_PER_SEC`，30 fps 下 4500 tick）或战斗结束时
   落盘一次**，崩溃/中途存档最多丢 5 秒；
+- 落盘只写「会话内」、只写「变过的键」（0.90.3）：`safeSetInt` 先判 `meta.loaded`（主菜单装钩子、
+  会话销毁后的迟到 flush 都不碰 GAM，`gsdmg_tps` 也只记账、等第一次 flush 才落）；`gsCombatStats_PutChanged`
+  做差量写，战斗中一次 flush 通常只 `setInt` 2~4 个键（旧写法每次把满编 6 人的 ~250 个键全重写）；
+  读也加了门——`loadAcc` 先看 `EEex_Area_GetVisible()`，主菜单按 F9 不会解引用空指针。
+  排查「存盘时崩溃」时打开 `gscs.DEBUG_FLUSH` 可看每次落盘键数；
 - 首次进入 / `gsdmg_ver < 3` → 不读旧 schema 的键、累计从 0 起算并重写版本
   （schema 1 的槽位键、schema 2 的 resref 键都弃用）；**`3 → 4` 照常读**，只多两个最高 DPR 键，不丢累计；
 - **时间倒退**（读更早的档 / 新游戏）→ **不 flush**，直接丢内存并重读 GAM：

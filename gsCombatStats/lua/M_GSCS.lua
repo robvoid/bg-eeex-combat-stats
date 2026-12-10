@@ -17,7 +17,7 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.90.2"
+gscs.VERSION = "0.90.3"
 
 ------------------------------------------------------------
 -- 多语言取词
@@ -74,6 +74,7 @@ gscs.BATTLE_MIN_DEALT = 50
 -- 依据：IESDP 的 ActuallyInCombat() 就是「战斗计数 > 0」，引擎一清场它就立刻为假。
 gscs.BATTLE_QUIET = 10
 gscs.DEBUG_SPARK = false    -- 曲线诊断：true 时每 2 秒记一行「纵轴/最大值/峰值列/每列秒数/末列秒数」
+gscs.DEBUG_FLUSH = false    -- 每次真正写 GAM 时记一行「落盘 N 键（tick=…）」——排查「存档崩溃」时打开
 gscs.ACTIVATE_GATE = true   -- 运行期开闸：等价于把 CONCENTR.2DA 的 CHECK_MODE 写成 EEex-LuaFunction=...
 gscs.GATE_FUNC = "gsCombatStats_CheckConcentration"
 gscs.HEAL_HOOK = true       -- 启动时自动装治疗钩子（走菜单载入回调）
@@ -326,6 +327,15 @@ local MX = {
 local meta = { loaded = false, seen = false, lastTick = 0, lastFlush = 0 }
 local dirtyTags = {}
 local sumDirty = false
+-- 差量写状态（主 chunk 的 local 名额已满，放 gscs 表上）：
+--   tpsPersist  需要写 gsdmg_tps 时先记账，等有会话再落（主菜单不碰 GAM）
+--   sent*       上次落盘的值，只写变过的键（见 gsCombatStats_PutChanged）
+--   flushWrites 本次 flush 真正写进 GAM 的键数（DEBUG_FLUSH 用）
+gscs.tpsPersist = false
+gscs.sent = {}
+gscs.sentSum = {}
+gscs.sentTeam = {}
+gscs.flushWrites = 0
 local battle = { active = false, startTick = 0, lastTick = 0, lastDamageTick = 0,
 	wallStart = 0, area = "", events = 0 }
 
@@ -345,6 +355,7 @@ local function resetMemory()
 	MX.hit.open = {}
 	dirtyTags = {}
 	sumDirty = false
+	gscs.sent, gscs.sentSum, gscs.sentTeam = {}, {}, {}   -- 差量基线随会话丢；tpsPersist 保留
 	meta.loaded = false
 	meta.seen = false
 	meta.lastTick = 0
@@ -368,8 +379,22 @@ local function safeGetInt(name)
 	return nil
 end
 
+-- 只在「会话已加载」时写：装钩子发生在主菜单（那时 m_pObjectGame 可能还没建好），
+-- 会话销毁后也可能有迟到的 flush；这两个时刻碰 GAM 变量容器没有任何好处。
+-- （pcall 只挡 Lua 错误，挡不住 C++ 里的空指针，所以入口先自己判。）
 local function safeSetInt(name, v)
-	pcall(EEex_GameState_SetGlobalInt, name, v)
+	if not meta.loaded then return false end
+	local ok = pcall(EEex_GameState_SetGlobalInt, name, v)
+	if ok then gscs.flushWrites = gscs.flushWrites + 1 end
+	return ok
+end
+
+-- 落盘只写「变过」的键：一场战斗里每人通常只有 1~3 个键在动，
+-- 旧写法每 5 秒把 41 个键全重写一遍（满编 6 人 ≈ 250 次 setInt），没必要。
+-- （写成全局：主 chunk 的 local 名额已满；它闭包引用上面的 safeSetInt。）
+function gsCombatStats_PutChanged(sentTbl, k, name, v)
+	if sentTbl[k] == v then return end
+	if safeSetInt(name, v) then sentTbl[k] = v end
 end
 
 ------------------------------------------------------------
@@ -400,7 +425,7 @@ function gsCombatStats_SetTickScale(tps, why)
 	MX.hit.GAP = math.floor(0.3 * TICKS_PER_SEC + 0.5)   -- 单次伤害分组窗口 = 0.3 s
 	gscs.TICKS_PER_SEC = tps
 	gscs.tickScaleWhy = why
-	safeSetInt("gsdmg_tps", tps)   -- 下次进游戏先按这个值起步（ini 读不到时有用）
+	gscs.tpsPersist = true   -- 交给 flushAcc 写：主菜单 / 没有会话时先只记在内存里
 	-- 秒桶是按旧比例分的，换比例后本场曲线重来（累计 / 最高单次在别处，不受影响）
 	local rebound = false
 	if battle and battle.active then
@@ -507,7 +532,18 @@ function gsCombatStats_ResetCalib()
 	gscs.calib.n, gscs.calib.hist = 0, {}
 end
 
+-- 有没有「正在进行的世界会话」：主菜单/读档中取不到可见区域。
+-- 读 GAM 变量和写 GAM 变量都要先过这一关（F9 在主菜单按下去时尤其重要）。
+-- （不单独开 local 函数：主 chunk 的 local 名额已满。）
 local function loadAcc()
+	-- API 不存在时按「有会话」处理（老 EEex / 桩测），只有 API 明确回 nil 才判定没进游戏
+	if type(EEex_Area_GetVisible) == "function" then
+		local okArea, area = pcall(EEex_Area_GetVisible)
+		if okArea and area == nil then
+			meta.loaded = false
+			return
+		end
+	end
 	acc, accSummonBy, accTaken = {}, {}, {}
 	accHeal, accHealRecv = {}, {}
 	accTakenSummon = {}
@@ -517,6 +553,8 @@ local function loadAcc()
 	-- 最高单次同理：每个 tag 在 ensureTag 里读自己的 4 个键
 	MX.acc = {}
 	MX.team, MX.dirty = { s = 0, st = 0, g = 0, gt = 0 }, false
+	-- 差量写的基线作废：下一次 flush 按实际值重写一遍
+	gscs.sent, gscs.sentSum, gscs.sentTeam = {}, {}, {}
 
 	local ver = safeGetInt("gsdmg_ver")
 	if ver == nil then
@@ -593,51 +631,66 @@ local function flushTag(tag)
 	if not a then return end
 	local by = accSummonBy[tag] or newRow()
 	local tk = accTaken[tag] or newKinds()
+	local hl = accHeal[tag] or newKinds()
+	local s = gscs.sent[tag]
+	if not s then
+		s = { acc = {}, sm = {}, tk = {}, hl = {}, mx = {} }
+		gscs.sent[tag] = s
+	end
 	for t = 1, TYPE_COUNT do
-		safeSetInt(keyAcc(tag, t), a[t])
-		safeSetInt(keySumBy(tag, t), by[t])
+		gsCombatStats_PutChanged(s.acc, t, keyAcc(tag, t), a[t])
+		gsCombatStats_PutChanged(s.sm, t, keySumBy(tag, t), by[t])
 	end
 	for k = 1, KIND_COUNT do
-		safeSetInt(keyTaken(tag, k), tk[k])
-		safeSetInt(keyHeal(tag, k), (accHeal[tag] or tk)[k] or 0)
+		gsCombatStats_PutChanged(s.tk, k, keyTaken(tag, k), tk[k])
+		gsCombatStats_PutChanged(s.hl, k, keyHeal(tag, k), hl[k] or 0)
 	end
-	safeSetInt(keyHealRecv(tag), accHealRecv[tag] or 0)
-	safeSetInt(keyTakenSummon(tag), accTakenSummon[tag] or 0)
-	safeSetInt(keyPeak(tag), peakTag[tag] or 0)
+	gsCombatStats_PutChanged(s, "hlr", keyHealRecv(tag), accHealRecv[tag] or 0)
+	gsCombatStats_PutChanged(s, "tks", keyTakenSummon(tag), accTakenSummon[tag] or 0)
+	gsCombatStats_PutChanged(s, "pk", keyPeak(tag), peakTag[tag] or 0)
 	local mx = MX.acc[tag]
 	if mx then
-		safeSetInt(MX.hit.key("ms", tag), mx.s or 0)
-		safeSetInt(MX.hit.key("mt", tag), mx.st or 0)
-		safeSetInt(MX.hit.key("mg", tag), mx.g or 0)
-		safeSetInt(MX.hit.key("gt", tag), mx.gt or 0)
+		gsCombatStats_PutChanged(s.mx, 1, MX.hit.key("ms", tag), mx.s or 0)
+		gsCombatStats_PutChanged(s.mx, 2, MX.hit.key("mt", tag), mx.st or 0)
+		gsCombatStats_PutChanged(s.mx, 3, MX.hit.key("mg", tag), mx.g or 0)
+		gsCombatStats_PutChanged(s.mx, 4, MX.hit.key("gt", tag), mx.gt or 0)
 	end
 	dirtyTags[tag] = nil
 end
 
 local function flushAcc()
 	if not meta.loaded then return end
+	gscs.flushWrites = 0
 	for tag in pairs(dirtyTags) do
 		flushTag(tag)
 	end
 	if sumDirty then
 		for t = 1, TYPE_COUNT do
-			safeSetInt(keySum(t), accSummon[t])
+			gsCombatStats_PutChanged(gscs.sentSum, t, keySum(t), accSummon[t])
 		end
 		sumDirty = false
 	end
+	if gscs.tpsPersist then
+		local ok = safeSetInt("gsdmg_tps", TICKS_PER_SEC)
+		if ok then gscs.tpsPersist = false end
+	end
 	if peakDirty then
-		safeSetInt("gsdmg_pk", peakTeam)
+		gsCombatStats_PutChanged(gscs.sentTeam, "pk", "gsdmg_pk", peakTeam)
 		peakDirty = false
 	end
 	if MX.dirty then
-		safeSetInt("gsdmg_ms", MX.team.s)
-		safeSetInt("gsdmg_mt", MX.team.st)
-		safeSetInt("gsdmg_mg", MX.team.g)
-		safeSetInt("gsdmg_gt", MX.team.gt)
+		gsCombatStats_PutChanged(gscs.sentTeam, "ms", "gsdmg_ms", MX.team.s)
+		gsCombatStats_PutChanged(gscs.sentTeam, "mt", "gsdmg_mt", MX.team.st)
+		gsCombatStats_PutChanged(gscs.sentTeam, "mg", "gsdmg_mg", MX.team.g)
+		gsCombatStats_PutChanged(gscs.sentTeam, "gt", "gsdmg_gt", MX.team.gt)
 		MX.dirty = false
 	end
-	safeSetInt("gsdmg_ver", SCHEMA)
+	gsCombatStats_PutChanged(gscs.sentTeam, "ver", "gsdmg_ver", SCHEMA)
 	meta.lastFlush = meta.lastTick
+	if gscs.DEBUG_FLUSH and gscs.flushWrites > 0 then
+		note(string.format("[gscs] 落盘 %d 键（tick=%d）", gscs.flushWrites, math.floor(meta.lastTick)))
+	end
+	gscs.flushWrites = 0
 end
 
 ------------------------------------------------------------
@@ -3736,5 +3789,5 @@ end
 -- TODO（阶段 2/3）
 --   * 面板：tooltip 明细 / 拦截页 / 面板内清空本场（排序、下钻、DPR、曲线已做）
 --   * 进战斗自动清零的开关
---   * Part 2：判定层已有（NERF_ENABLED 默认 false，DRYRUN 默认 true）；
---     等真实战斗的 NERF 日志校准阈值后，再关 DRYRUN 开真削
+--   * Part 2：判定层 + 真削都已开（NERF_ENABLED=true / DRYRUN=false）；
+--     只在装了组件 2（override/gsnerf.2da）时生效，只装组件 1 = 纯统计
