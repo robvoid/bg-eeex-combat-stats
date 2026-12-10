@@ -10,7 +10,7 @@ An EEex plugin for Baldur's Gate II: Enhanced Edition / EET. Two components; ins
   type damage from overpowered mods back to sane numbers, with a whitelist so scripted kills and
   special abilities pass through untouched.
 
-> Version **0.90.1** ｜ requires **EEex** (launch the game with `InfinityLoader.exe`) ｜ UI in Simplified Chinese or English (follows the game language)
+> Version **0.90.2** ｜ requires **EEex** (launch the game with `InfinityLoader.exe`) ｜ UI in Simplified Chinese or English (follows the game language)
 
 ---
 
@@ -118,12 +118,13 @@ bottom right opens the help page.
 
 ### What it touches
 
-It only nerfs damage dealt **by your side to enemies**. The goal is to contain "install an overpowered mod,
+It only nerfs damage dealt **by your side, to whatever is not on your side**. The goal is to contain "install an overpowered mod,
 hit for tens of thousands", not to protect you from being killed. So:
 
 | Case | Handling |
 |---|---|
 | party member / party summon → enemy | **nerfed** |
+| party member / party summon → neutral NPC | **nerfed** (the rule is "target is not on your side", not "target is hostile") |
 | enemy → your side | untouched |
 | your side → your side (friendly fire) | untouched |
 | **base weapon damage and backstabs** | **never touched** — a backstab hits for whatever it hits for |
@@ -145,7 +146,7 @@ hit for tens of thousands", not to protect you from being killed. So:
    | Cap | Suits |
    |---|---|
    | 300 | tighter control, smaller damage numbers overall |
-   | 400 | default feel (also the built-in default if component 2 is not installed) |
+   | 400 | default feel |
    | 500 | keep more of the original big hits, only trim the truly absurd |
 
    To change it: reinstall component 2 and pick another cap, or edit the number in `override/gsnerf.2da`
@@ -249,8 +250,8 @@ updating; they do not affect the game, and reinstalling picks them up again.
 ## Compatibility & notes
 
 - Component 1 only reads damage and healing results; it changes no numbers.
-- Component 2 only rewrites damage from your side to enemies; it never touches damage you take, base
-  weapon damage or backstabs.
+- Component 2 only rewrites damage from your side to targets not on your side; it never touches damage
+  you take, base weapon damage or backstabs.
 - Both components require EEex and only work when EEex is active (launch via `InfinityLoader.exe`).
 - The panel is a self-drawn EEex menu, so it does not rely on the stock UI layout, but its font sizes were
   calibrated against the default game font. If you replaced the UI fonts, the block characters in the graph

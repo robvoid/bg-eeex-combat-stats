@@ -17,7 +17,7 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.90.1"
+gscs.VERSION = "0.90.2"
 
 ------------------------------------------------------------
 -- 多语言取词

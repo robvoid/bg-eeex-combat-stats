@@ -1,7 +1,7 @@
 BACKUP ~gsCombatStats/backup~
 AUTHOR ~spark_gs_gs~
 
-VERSION ~v0.90.1~
+VERSION ~v0.90.2~
 
 AUTO_EVAL_STRINGS
 AUTO_TRA ~gsCombatStats/lang/%s~
