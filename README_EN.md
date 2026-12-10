@@ -131,11 +131,15 @@ they resume if you reinstall.
 
 ---
 
-## Compatibility & licence
+## Compatibility
 
 Component 1 only reads; component 2 only rewrites "your side → not your side" damage. Both need EEex.
 The panel is drawn by EEex and its font sizes are calibrated for the default UI font — if you use a custom
 font, the block characters in graphs may not line up (everything else is unaffected).
 
-MIT, see `LICENSE`. Developer notes: `docs/开发说明.md`; design research: `docs/EEex_伤害统计_可行性调研.md`
+## Licence
+
+MIT, see `LICENSE`.
+
+Developer notes: `docs/开发说明.md`; design research: `docs/EEex_伤害统计_可行性调研.md`
 (not needed for playing).
