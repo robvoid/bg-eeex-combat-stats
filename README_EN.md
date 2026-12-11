@@ -34,7 +34,11 @@ in `override/` (WeiDU's exit code alone is not reliable). Make sure the game sta
 
 **F8** opens / closes the panel; **F9** dumps a text snapshot to the EEex console. F10 / F11 are unused.
 
-<img src="docs/screenshot_panel.png" width="760" alt="Stats panel, Total view">
+
+
+main panel:
+
+<img src="docs/main_panel.png" width=1080 alt="Stats panel, Total view">
 
 One row per member: **Output** (the member plus their summons; negative values subtract), **Taken**
 (Phys / Mag / Summ), **Heal** (Party / Oth / Recv). Five buttons at the bottom switch views; `?` opens help:
@@ -51,7 +55,25 @@ Controls: click a column header to sort (Output → Taken → Heal → name, cyc
 open Detail; `◀ ▶` switch members there; click a legend entry in Graph to show only that member (click
 again to undo).
 
-<img src="docs/screenshot_graph.png" width="760" alt="DPR graph view">
+
+
+detail view:
+
+<img src="docs/details.png" width=1080 alt="detail tab">
+
+
+
+graph:
+
+<img src="docs/graph_all.png" width=1080 alt="DPR graph view">
+
+select one party member:
+
+<img src="docs/graph_one.png" width=1080 alt="select_1">
+
+select two:
+
+<img src="docs/graph_two.png" width=1080 alt="select_2">
 
 **Reading the numbers**
 

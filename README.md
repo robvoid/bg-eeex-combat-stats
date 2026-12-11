@@ -31,7 +31,9 @@
 
 **F8** 开关面板，**F9** 往 EEex 控制台打一份文本快照（F10 / F11 未占用）。
 
-<img src="docs/screenshot_panel.png" width="760" alt="统计面板：累计视图">
+主面板：
+
+<img src="docs/screenshot_panel.png" width="1080" alt="统计面板：累计视图">
 
 一行一个队员：**输出**（本人 + 记在他名下的召唤物，负伤害照实抵减）、**承伤**（物理 / 非物 / 召唤）、
 **治疗**（队 / 其他 / 被治）。底部切换五个视图，右下 `?` 是帮助页：
@@ -47,7 +49,25 @@
 操作：点列头排序（输出 → 承伤 → 治疗 → 名字循环）；点队员行进明细；明细里 `◀ ▶` 换人；
 曲线里点图例只看那一人，再点取消。
 
-<img src="docs/screenshot_graph.png" width="760" alt="DPR 曲线视图">
+细节面板(按照伤害类型从高到低）：
+
+<img src="docs/details.png" width=1080 alt="detail view">
+
+
+
+曲线图(全队)：
+
+<img src="docs/screenshot_graph.png" width="1080" alt="DPR 曲线视图">
+
+可以选取单个队员，只看该队员的输出曲线：
+
+<img src="docs/graph_one.png" width=1080 alt="select_1">
+
+也可以选取2人对比:
+
+<img src="docs/graph_two.png" width=1080 alt="select_2">
+
+
 
 **数字怎么读**
 
