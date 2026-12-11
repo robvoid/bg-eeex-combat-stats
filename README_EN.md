@@ -34,11 +34,9 @@ in `override/` (WeiDU's exit code alone is not reliable). Make sure the game sta
 
 **F8** opens / closes the panel; **F9** dumps a text snapshot to the EEex console. F10 / F11 are unused.
 
+**Main panel**
 
-
-main panel:
-
-<img src="docs/main_panel.png" width=1080 alt="Stats panel, Total view">
+<img src="docs/main_panel.png" alt="Stats panel, Total view">
 
 One row per member: **Output** (the member plus their summons; negative values subtract), **Taken**
 (Phys / Mag / Summ), **Heal** (Party / Oth / Recv). Five buttons at the bottom switch views; `?` opens help:
@@ -55,25 +53,21 @@ Controls: click a column header to sort (Output → Taken → Heal → name, cyc
 open Detail; `◀ ▶` switch members there; click a legend entry in Graph to show only that member (click
 again to undo).
 
+**Detail view, sorted by damage type (high to low)**
 
+<img src="docs/details.png" alt="Detail view for one member">
 
-detail view:
+**Graph (whole party)**
 
-<img src="docs/details.png" width=1080 alt="detail tab">
+<img src="docs/graph_all.png" alt="DPR graph, all members">
 
+**Click a legend entry to show one member**
 
+<img src="docs/graph_one.png" alt="DPR graph, one member only">
 
-graph:
+**Click two legend entries to compare**
 
-<img src="docs/graph_all.png" width=1080 alt="DPR graph view">
-
-select one party member:
-
-<img src="docs/graph_one.png" width=1080 alt="select_1">
-
-select two:
-
-<img src="docs/graph_two.png" width=1080 alt="select_2">
+<img src="docs/graph_two.png" alt="DPR graph, two members compared">
 
 **Reading the numbers**
 
