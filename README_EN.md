@@ -10,7 +10,7 @@ An EEex plugin for Baldur's Gate II: Enhanced Edition / EET; two components, ins
   damage from overpowered mods back to sane numbers, with a whitelist so scripted kills and special
   abilities pass through untouched.
 
-> Version **0.90.7** ｜ requires **BG2EE 2.6.6 / 2.7.3 or EET** + **EEex** (verified against v1.3.1; must launch via `InfinityLoader.exe`)
+> Version **0.91.0** ｜ requires **BG2EE 2.6.6 / 2.7.3 or EET** + **EEex** (verified against v1.3.1; must launch via `InfinityLoader.exe`)
 
 ---
 

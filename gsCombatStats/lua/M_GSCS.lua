@@ -17,7 +17,7 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.90.7"
+gscs.VERSION = "0.91.0"
 
 ------------------------------------------------------------
 -- 多语言取词
@@ -60,6 +60,18 @@ end
 
 function gsCombatStats_TF(key, ...)
 	return string.format(gsCombatStats_T(key), ...)
+end
+
+-- 标题行右半（视图名 + 战斗信息）在 .menu 里有两块标签按语言二选一：
+-- 中文「战斗统计」19pt 约 66px 宽（到 210），从 240 起留 ~30px 间隔；
+-- 英文 "Combat Stats" 同字号实测约 180px 宽（142→322），从 240 起会压住标题，
+-- 所以英文块右移到 352、留同样的间隔。未知语言回退英文表，版式也跟着走英文。
+function gsCombatStats_TitleRowZh()
+	return langNow() == "zh_CN"
+end
+
+function gsCombatStats_TitleRowEn()
+	return langNow() ~= "zh_CN"
 end
 
 -- 开关

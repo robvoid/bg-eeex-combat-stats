@@ -42,8 +42,22 @@ menu
 	-- 右侧腾出来的空间留给「最高单次 247(穿刺)」这类字段（0.19.0）。
 	label
 	{
+		name "GSCS_TitleRowZh"
 		area 240 142 550 28
-		enabled true
+		enabled "gsCombatStats_TitleRowZh()"
+		text lua "gsCombatStats_PanelTitle()"
+		text point 14
+		text align left center
+		text color 220 200 160 255
+	}
+
+	-- 英文版标题实宽约 180px（142→322，量自 1428x594 截图），从 240/268 起都会压住标题，
+	-- 右移到 352 才留出与中文相同的 ~30px 间隔
+	label
+	{
+		name "GSCS_TitleRowEn"
+		area 352 142 438 28
+		enabled "gsCombatStats_TitleRowEn()"
 		text lua "gsCombatStats_PanelTitle()"
 		text point 14
 		text align left center

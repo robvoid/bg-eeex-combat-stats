@@ -1234,8 +1234,13 @@ expect("i18n：中文标题格式",
 	gsCombatStats_TF("title.acc", "累计", "1.2K", "87(火)") == "累计 · 全队最高 DPR 1.2K · 最高单次 87(火)",
 	gsCombatStats_TF("title.acc", "累计", "1.2K", "87(火)"))
 
+expect("i18n：中文用标题行左位（240）", gsCombatStats_TitleRowZh() == true
+	and gsCombatStats_TitleRowEn() == false)
+
 G_lang = "en_US"
 for _, fn in ipairs(G_translationListeners) do fn() end
+expect("i18n：英文用标题行右位（352）", gsCombatStats_TitleRowZh() == false
+	and gsCombatStats_TitleRowEn() == true)
 expect("i18n：英文视图名", gsCombatStats_T("view.cur") == "Current", gsCombatStats_T("view.cur"))
 expect("i18n：英文类型名", gsCombatStats_T("type.fire") == "Fire", gsCombatStats_T("type.fire"))
 expect("i18n：英文平均列头", gsCombatStats_T("col.out_avg") == "Out / Avg", gsCombatStats_T("col.out_avg"))
@@ -1246,6 +1251,7 @@ expect("i18n：英文标题格式",
 G_lang = "fr_FR"
 for _, fn in ipairs(G_translationListeners) do fn() end
 expect("i18n：未知语言回退英文", gsCombatStats_T("view.cur") == "Current", gsCombatStats_T("view.cur"))
+expect("i18n：未知语言也走英文标题行右位", gsCombatStats_TitleRowEn() == true, gsCombatStats_TitleRowEn())
 
 local savedTables = GSCS_L10N_TABLES
 GSCS_L10N_TABLES = nil

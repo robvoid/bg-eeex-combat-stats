@@ -7,7 +7,7 @@ An EEex plugin for Baldur's Gate II: Enhanced Edition / EET. Two components; ins
 [*][b]Component 2 - Overkill balancing[/b]: pulls "X% of max HP", "set HP to 1" and "one hit for thousands" damage from overpowered mods back to sane numbers, with a whitelist so scripted kills and special abilities pass through untouched.
 [/list]
 
-[b]Version 0.90.7[/b] - requires BG2EE 2.6.6 / 2.7.3 or EET, plus EEex (verified against v1.3.1; launch the game with InfinityLoader.exe).
+[b]Version 0.91.0[/b] - requires BG2EE 2.6.6 / 2.7.3 or EET, plus EEex (verified against v1.3.1; launch the game with InfinityLoader.exe).
 
 [b][u]INSTALLATION[/u][/b]
 
