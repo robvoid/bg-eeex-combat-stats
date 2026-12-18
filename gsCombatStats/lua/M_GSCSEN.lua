@@ -5,7 +5,7 @@
 GSCS_L10N_TABLES = GSCS_L10N_TABLES or {}
 GSCS_L10N_TABLES["en_US"] = {
 	["menu.title"] = "Combat Stats",
-	["menu.hotkey"] = "F8 panel · F9 dump",
+	["menu.hotkey"] = "F8 open · F9 export",
 	["menu.close"] = "Close",
 	["view.acc"] = "Total",
 	["view.cur"] = "Current",
@@ -57,7 +57,7 @@ GSCS_L10N_TABLES["en_US"] = {
 	["help.controls.1"] = "Click a header to sort.",
 	["help.controls.2"] = "Click a member row for detail.",
 	["help.controls.3"] = "In Detail, ◀ ▶ switch members.",
-	["help.controls.4"] = "F8 panel; F9 dump; ? this page.",
+	["help.controls.4"] = "F8 panel; F9 export; Shift+F9 dump; ? help.",
 	["help.h.defs"] = "Definitions",
 	["help.defs.1"] = "Out: members + summons; negatives subtract.",
 	["help.defs.2"] = "Taken: phys / non-phys / summon.",

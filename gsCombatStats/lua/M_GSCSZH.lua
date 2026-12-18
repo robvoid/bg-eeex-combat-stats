@@ -5,7 +5,7 @@
 GSCS_L10N_TABLES = GSCS_L10N_TABLES or {}
 GSCS_L10N_TABLES["zh_CN"] = {
 	["menu.title"] = "战斗统计",
-	["menu.hotkey"] = "F8 开关 · F9 控制台快照",
+	["menu.hotkey"] = "F8 开关 · F9 导出",
 	["menu.close"] = "关闭",
 	["view.acc"] = "累计",
 	["view.cur"] = "本场",
@@ -57,7 +57,7 @@ GSCS_L10N_TABLES["zh_CN"] = {
 	["help.controls.1"] = "点列头：按该列排序（输出/承伤/治疗/名字）。",
 	["help.controls.2"] = "点队员行：查看该队员的伤害明细。",
 	["help.controls.3"] = "明细视图列头 ◀ ▶：切换队员。",
-	["help.controls.4"] = "F8 面板；F9 控制台快照；? 开关本页。",
+	["help.controls.4"] = "F8 面板；F9 导出；Shift+F9 文本快照；? 开关本页。",
 	["help.h.defs"] = "数据定义",
 	["help.defs.1"] = "输出：队员与其召唤物（召唤物算一类）；负值抵减。",
 	["help.defs.2"] = "承伤：物理与非物理两桶；召唤物承伤单列，归主人。",

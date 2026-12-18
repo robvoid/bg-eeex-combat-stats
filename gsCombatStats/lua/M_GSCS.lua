@@ -10,7 +10,7 @@
 --           所以本文件顶层只能放纯 Lua；引擎函数一律推迟到
 --           EEex_Menu_AddAfterMainFileLoadedListener 的回调里调。
 --
--- 调试：F9 在 EEex 控制台打印一份快照（累计 / 本场 / 上一场）。
+-- F9 导出逐事件数据到 gsCombatStats_events.tsv；Shift+F9 在 EEex 控制台打印汇总快照（调试用）。
 
 if EEex_Active == false then return end
 
@@ -366,6 +366,7 @@ local function resetMemory()
 	battle.active = false
 	battle.events = 0
 	battle.area = ""
+	gsCombatStats_EvReset()
 end
 
 local function keyAcc(tag, t)    return "gsdmg_" .. tag .. "_" .. t end
@@ -417,6 +418,15 @@ function gsCombatStats_SetTickScale(tps, why)
 		gscs.TICKS_PER_SEC = tps
 		gscs.tickScaleWhy = why
 		return true
+	end
+	-- 换比例前先把旧比例下已经过完的 6 秒治疗桶结算掉；还没满的桶直接丢
+	-- （round 是按 ticks 算的，比例一变几何就不对了）
+	if battle and battle.active and gscs.ev then
+		if type(Infinity_GetGameTicks) == "function" then
+			local okT, tnow = pcall(Infinity_GetGameTicks)
+			if okT and type(tnow) == "number" then gsCombatStats_EvFlushHeal(false, tnow) end
+		end
+		gscs.ev.heal = {}
 	end
 	local old = TICKS_PER_SEC
 	TICKS_PER_SEC = tps
@@ -897,6 +907,7 @@ local function syncSession(now)
 		lastSummon = newRow()
 		MX.last = {}
 		battle.active = false
+		gsCombatStats_EvReset()   -- 读档 / 换档：事件表与 cursor 一起清空（不跨档串数据）
 	end
 	meta.seen = true
 	meta.lastTick = now
@@ -923,6 +934,7 @@ local function startBattle(now, area)
 	battle.events = 0
 	battle.sec = {}
 	battle.maxSec = 0
+	gsCombatStats_EvBattleStart(now)   -- 事件导出：新的一场（序号 + 起始 seq + wall 时间）
 	if gscs.DEBUG_BATTLE then
 		note(string.format("[gscs] 战斗开始 tick=%d area=%s", now, area))
 	end
@@ -940,6 +952,8 @@ local function sumRows(map)
 end
 
 local function endBattle(promote)
+	-- 事件导出：先把本场未满 6 秒的治疗桶补一条（有多少算多少），再记下本场起始 seq
+	gsCombatStats_EvBattleEnd()
 	if battle.active then absorbPeaks(battle.sec, battle.maxSec) end
 	-- 最高单次：先把还开着的那一次结算掉；本场的记录也要并进累计
 	-- （换图丢弃时同样并：伤害本来就记进累计了）
@@ -1748,6 +1762,43 @@ local function onDamageDone(effect, sourceSprite, targetSprite)
 		battle.lastDamageTick = now
 		battle.events = battle.events + 1
 
+		-- 事件导出（F9）：每条 effect 记一行 dmg（有队员/队员召唤物作输出者时），
+		-- 目标/来源是队员（或其召唤物）时再记一行 taken。数值用 HP 差（taken），
+		-- raw 另记出口的 m_effectAmount；hp_before/after 是承受侧的入口/出口 HP。
+		local evRes = rec.res or ""
+		if evRes == "" then evRes = resFieldOf(effect, "m_res") end
+		if evRes == "" then evRes = resFieldOf(effect, "m_res2") end
+		if evRes == "" then evRes = resFieldOf(effect, "m_res3") end
+		local evRaw = effect.m_effectAmount or 0
+		if taken ~= 0 then
+			local tgtName = (dstSlot >= 0) and gsCombatStats_EvMemberName(dstSlot, targetSprite)
+				or gsCombatStats_EvSpriteName(targetSprite)
+			if srcTag then
+				gsCombatStats_EvAddHit("dmg", gsCombatStats_EvMemberName(srcSlot, sourceSprite),
+					tgtName, nameOf(rec.typeBits), taken, evRaw,
+					rec.hp, hpNow, evRes, now)
+			elseif ownerTag then
+				local ov = summonOwnerSprite(sourceSprite)
+				gsCombatStats_EvAddHit("dmg", gsCombatStats_EvMemberName(ownerSlot, ov),
+					tgtName, "summon", taken, evRaw,
+					rec.hp, hpNow, evRes, now)
+			end
+		end
+		if taken > 0 then
+			local srcName = (srcSlot >= 0) and gsCombatStats_EvMemberName(srcSlot, sourceSprite)
+				or gsCombatStats_EvSpriteName(sourceSprite)
+			if dstTag then
+				gsCombatStats_EvAddHit("taken", gsCombatStats_EvMemberName(dstSlot, targetSprite),
+					srcName, nameOf(rec.typeBits), taken, evRaw,
+					rec.hp, hpNow, evRes, now)
+			elseif dstOwnerTag then
+				local ov = summonOwnerSprite(targetSprite)
+				gsCombatStats_EvAddHit("taken", gsCombatStats_EvMemberName(dstOwnerSlot, ov),
+					srcName, "summon", taken, evRaw,
+					rec.hp, hpNow, evRes, now)
+			end
+		end
+
 		if taken ~= 0 then
 			local idx = typeIndex(rec.typeBits)
 			-- 曲线秒桶：按引擎时钟（m_gameTime）分桶，暂停不占时间，走位照占
@@ -1915,26 +1966,45 @@ local function spriteById(id)
 end
 
 -- 提供者：队员本人 → 该队员；队员的召唤物 → 主人；其余（敌人/友军 NPC/未知）不算
+-- 同时返回显示名（给事件导出用；名字取 slotInfo 缓存，取不到现读精灵）
 local function healProviderTag(rec)
 	local sp = spriteById(rec.srcId)
 	if not sp then return nil end
 	local slot = slotOf(sp)
-	if slot >= 0 then return tagForSlot(slot, sp) end
+	if slot >= 0 then
+		return tagForSlot(slot, sp), gsCombatStats_EvMemberName(slot, sp)
+	end
 	local owner = summonOwnerSprite(sp)
 	if owner then
 		local oslot = slotOf(owner)
-		if oslot >= 0 then return tagForSlot(oslot, owner) end
+		if oslot >= 0 then
+			return tagForSlot(oslot, owner), gsCombatStats_EvMemberName(oslot, owner)
+		end
 	end
 	return nil
 end
 
-local function recordHeal(rec, healed, targetSprite)
+local function recordHeal(rec, healed, targetSprite, hpNow, now)
 	local dstSlot = slotOf(targetSprite)
 	local dstTag = nil
 	if dstSlot >= 0 then dstTag = tagForSlot(dstSlot, targetSprite) end
 
-	local srcTag = healProviderTag(rec)
+	local srcTag, srcName = healProviderTag(rec)
 	if not srcTag and not dstTag then return end
+
+	-- 事件导出（F9）：只记有队员（或其召唤物）作为提供者的治疗；6 秒内的累加由 EvHealAdd 合并。
+	-- 目标是队员 → party；目标是召唤物 / 其他人 → other。
+	if srcTag and battle.active then
+		local bucket = (dstSlot >= 0) and "party" or "other"
+		local tname = "?"
+		if dstSlot >= 0 then
+			tname = gsCombatStats_EvMemberName(dstSlot, targetSprite)
+		else
+			tname = gsCombatStats_EvSpriteName(targetSprite)
+		end
+		gsCombatStats_EvHealAdd(srcTag, srcName, bucket, tname, healed, rec.hp,
+			hpNow or (rec.hp + healed), rec.res, now or nowTicks())
+	end
 
 	if srcTag then
 		-- 1 = 给队伍（受益者是队员），2 = 其他（召唤物 / 友军 / 误伤）
@@ -1984,6 +2054,12 @@ function gsCombatStats_HealStart(effect, targetSprite)
 		if type(v) == "number" then amt = v end
 	end
 	local res = effect and resOf(effect) or ""
+	-- 事件导出用：m_sourceRes 为空时依次看 m_res/m_res2/m_res3（EFF 伤害/治疗常见）
+	if res == "" and effect then
+		res = resFieldOf(effect, "m_res")
+		if res == "" then res = resFieldOf(effect, "m_res2") end
+		if res == "" then res = resFieldOf(effect, "m_res3") end
+	end
 
 	healStack[#healStack + 1] = { hp = hp, tid = tid, maxHp = maxHp,
 		srcId = srcId, srcType = srcType, res = res, amt = amt }
@@ -2049,7 +2125,7 @@ function gsCombatStats_HealDone(targetSprite)
 	end
 
 	if gscs.HEAL_ACCOUNT and healed > 0 and targetSprite then
-		local ok, err = pcall(recordHeal, rec, healed, targetSprite)
+		local ok, err = pcall(recordHeal, rec, healed, targetSprite, hpNow, now)
 		if not ok then
 			healCounters.errors = healCounters.errors + 1
 			if healCounters.errors <= 3 then print("[gscs] 治疗入账出错：" .. tostring(err)) end
@@ -3534,6 +3610,343 @@ local function fmtDefenseRows(infos, takenMap, healMap, recvMap, summonTakenMap)
 end
 
 ------------------------------------------------------------
+-- F9 事件导出
+--   F9       = 把「最近一场（进行中算本场，否则上一场）」以来的逐事件记录追加到
+--              gsCombatStats_events.tsv（首次写表头；每次会话第一条写一行 # session）
+--   Shift+F9 = 原来的文本汇总快照 gsCombatStats_Dump()
+--
+--   事件表 / seq / cursor 全部只在内存：回主菜单（resetMemory）、读档/换档（syncSession）
+--   一律清空，避免跨档重复或串数据。
+--
+--   TSV 列（英文表头）：
+--     seq battle round t tick kind member target dtype value raw hp_before hp_after res wall
+--   kind:   dmg（输出，含召唤物归主人、dtype=summon）/ taken（承伤）/ heal（治疗合并行）
+--   heal:   每（成员 + 桶 party/other）每 6 秒（一轮，6×TICKS_PER_SEC）合并一条；
+--           未满 6 秒的桶 F9 时不导出（留在内存继续累加），满了或战斗结束时才结算。
+--   召唤物: dmg/taken 归到主人名下、dtype 写 summon；治疗目标为召唤物算 other。
+--   资源:   只记 resref（不查 tlk 显示名）；m_sourceRes 为空时依次看 m_res/m_res2/m_res3。
+--   wall:   仅每场第一条记录填 %Y-%m-%d %H:%M:%S（开战时取一次 os.date）。
+------------------------------------------------------------
+gscs.EVENT_PATH = "gsCombatStats_events.tsv"
+gscs.EV_EVENT_CAP = 20000   -- 内存里最多留多少条事件（超了丢最旧的）
+
+-- 状态全放 gscs.ev（主 chunk 的 local 名额已满 200）
+function gsCombatStats_EvReset()
+	gscs.ev = {
+		seq = 0,            -- 已分配的最大 seq
+		cursor = 1,         -- 下一条待导出的 seq
+		battleNo = 0,       -- 会话内战斗序号（1 起）
+		startSeq = 0,       -- 当前（进行中）战斗的起始 seq
+		lastStartSeq = 0,   -- 最近一场已结束战斗的起始 seq
+		recs = {},          -- 已结算事件，按 seq 升序
+		heal = {},          -- 未结算的治疗累加桶（key = tag|bucket）
+		wall = "",          -- 本场第一条记录要带的墙钟时间
+		wallPending = false,
+		sessionMarked = false,   -- 本次会话是否已往文件写过 # session
+	}
+end
+gsCombatStats_EvReset()
+
+-- 6 秒治疗桶的轮号（对齐战斗开始；比例随帧率变，所以每次现算）
+function gsCombatStats_EvRound(now)
+	if not battle.active then return 0 end
+	local span = 6 * TICKS_PER_SEC
+	if span <= 0 then return 0 end
+	local r = math.floor(((now or 0) - battle.startTick) / span)
+	if r < 0 then r = 0 end
+	return r
+end
+
+-- 任意精灵的显示名（nil 安全；给事件导出用）
+function gsCombatStats_EvSpriteName(sprite)
+	if not sprite then return "?" end
+	return displayNameOf(sprite)
+end
+
+-- 队员显示名：优先用 refreshTeam 缓存的 slotInfo[slot].name，没有就现读精灵
+function gsCombatStats_EvMemberName(slot, sprite)
+	if slot and slot >= 0 then
+		local info = slotInfo[slot]
+		if info and info.name and info.name ~= "" then return info.name end
+	end
+	if sprite then return displayNameOf(sprite) end
+	return "?"
+end
+
+-- 追加一条已结算事件（分配 seq；每场第一条补 wall）
+function gsCombatStats_EvAdd(rec)
+	local ev = gscs.ev
+	if not ev then gsCombatStats_EvReset(); ev = gscs.ev end
+	if ev.wallPending then
+		if ev.wall and ev.wall ~= "" then rec.wall = ev.wall end
+		ev.wallPending = false
+	end
+	ev.seq = ev.seq + 1
+	rec.seq = ev.seq
+	ev.recs[#ev.recs + 1] = rec
+	local cap = gscs.EV_EVENT_CAP or 20000
+	if #ev.recs > cap then table.remove(ev.recs, 1) end
+	return rec
+end
+
+-- 记一条伤害 / 承伤（一次 effect 调两次：一条 dmg，有队员目标时再一条 taken）
+function gsCombatStats_EvAddHit(kind, member, target, dtype, value, raw, hpBefore, hpAfter, res, now)
+	local ev = gscs.ev
+	if not ev or not battle.active then return nil end
+	local secs = (now - battle.startTick) / TICKS_PER_SEC
+	if secs < 0 then secs = 0 end
+	return gsCombatStats_EvAdd({
+		battle = ev.battleNo,
+		round = gsCombatStats_EvRound(now),
+		t = secs,
+		tick = now,
+		kind = kind,
+		member = member or "?",
+		target = target or "?",
+		dtype = dtype or "",
+		value = value or 0,
+		raw = raw,
+		hp_before = hpBefore,
+		hp_after = hpAfter,
+		res = res or "",
+	})
+end
+
+-- 治疗累加桶 → 一条 heal 记录。
+--   all=true  全部结算（战斗结束、换比例前）
+--   all=false 只结算已经过完的桶（b.round < 当前 round），当前未满 6 秒的留着（F9 时忽略）
+function gsCombatStats_EvFlushHeal(all, now)
+	local ev = gscs.ev
+	if not ev or not ev.heal then return 0 end
+	local curRound
+	if not all then
+		if not battle.active then
+			all = true
+		else
+			curRound = gsCombatStats_EvRound(now or nowTicks())
+		end
+	end
+	local keys = {}
+	for k, b in pairs(ev.heal) do
+		if all or b.round < curRound then keys[#keys + 1] = k end
+	end
+	local n = 0
+	for i = 1, #keys do
+		local b = ev.heal[keys[i]]
+		ev.heal[keys[i]] = nil
+		if b and b.n > 0 then
+			gsCombatStats_EvAdd({
+				battle = b.battle, round = b.round, t = b.round * 6, tick = b.lastTick or 0,
+				kind = "heal", member = b.member or "?", target = b.target or "",
+				dtype = b.bucket or "other", value = b.sum, raw = "",
+				hp_before = b.hpBefore, hp_after = b.hpAfter, res = b.res or "",
+			})
+			n = n + 1
+		end
+	end
+	return n
+end
+
+-- 治疗事件入桶（每成员 + 桶每 6 秒一条；不同 res 混进同一桶时 res 留空）
+function gsCombatStats_EvHealAdd(tag, memberName, bucket, targetName, healed, hpBefore, hpAfter, res, now)
+	if not battle.active then return end
+	local ev = gscs.ev
+	if not ev then return end
+	now = now or 0
+	local round = gsCombatStats_EvRound(now)
+	local key = tostring(tag) .. "|" .. tostring(bucket)
+	local b = ev.heal[key]
+	if b and b.round ~= round then
+		gsCombatStats_EvFlushHeal(false, now)   -- 过轮了：把旧桶结算成记录
+		b = ev.heal[key]
+	end
+	if not b then
+		b = { battle = ev.battleNo, round = round, member = memberName or "?",
+			bucket = bucket or "other", target = targetName or "", sum = 0,
+			hpBefore = hpBefore, hpAfter = hpAfter, res = res or "", n = 0, lastTick = now }
+		ev.heal[key] = b
+	end
+	b.sum = b.sum + (healed or 0)
+	b.hpAfter = hpAfter
+	b.lastTick = now
+	b.n = b.n + 1
+	if b.n > 1 and b.res ~= (res or "") then b.res = "" end
+end
+
+-- 新的一场：序号 +1、记起始 seq、取一次墙钟时间；顺手裁掉更早的场次
+function gsCombatStats_EvBattleStart(now)
+	local ev = gscs.ev
+	if not ev then gsCombatStats_EvReset(); ev = gscs.ev end
+	gsCombatStats_EvFlushHeal(true)   -- 保险：上一场若有残留未结算桶
+	ev.battleNo = ev.battleNo + 1
+	ev.startSeq = ev.seq + 1
+	ev.wallPending = true
+	ev.wall = ""
+	if type(os) == "table" and type(os.date) == "function" then
+		local ok, d = pcall(os.date, "%Y-%m-%d %H:%M:%S")
+		if ok and type(d) == "string" then ev.wall = d end
+	end
+	-- 只保留上一场 + 本场（更早的已经不在「最近一场」的导出窗口里）
+	local keepFrom = ev.battleNo - 1
+	local recs = ev.recs
+	local n = 0
+	for i = 1, #recs do
+		local r = recs[i]
+		if (r.battle or 0) >= keepFrom then n = n + 1; recs[n] = r end
+	end
+	for i = n + 1, #recs do recs[i] = nil end
+end
+
+-- 一场结束：把未满 6 秒的治疗桶补一条（R3：有多少算多少），记下起始 seq
+function gsCombatStats_EvBattleEnd()
+	gsCombatStats_EvFlushHeal(true)
+	local ev = gscs.ev
+	if not ev then return end
+	if ev.startSeq and ev.startSeq > 0 then ev.lastStartSeq = ev.startSeq end
+	ev.startSeq = 0
+	ev.wallPending = false
+end
+
+-- 下一次导出的起点：max(cursor, 最近一场战斗的起始 seq)
+--   「最近一场」= 进行中算本场，否则算上一场
+function gsCombatStats_EvStartSeq()
+	local ev = gscs.ev
+	if not ev then return 1 end
+	local start = ev.cursor or 1
+	local recent = 0
+	if battle.active then
+		recent = ev.startSeq or 0
+	else
+		recent = ev.lastStartSeq or 0
+	end
+	if recent > start then start = recent end
+	if start < 1 then start = 1 end
+	return start
+end
+
+-- 一条事件 → TSV 行（15 列；空值留空）
+function gsCombatStats_EvRow(r)
+	local function clean(v)
+		if v == nil then return "" end
+		local s = tostring(v)
+		s = s:gsub("[\t\r\n]", " ")
+		return s
+	end
+	local function num(v)
+		if v == nil then return "" end
+		if type(v) == "number" then return string.format("%d", math.floor(v + 0.5)) end
+		local s = tostring(v)
+		if s == "" then return "" end
+		return clean(s)
+	end
+	local t = tonumber(r.t) or 0
+	return table.concat({
+		num(r.seq), num(r.battle), num(r.round), string.format("%.2f", t), num(r.tick),
+		clean(r.kind), clean(r.member), clean(r.target), clean(r.dtype),
+		num(r.value), num(r.raw), num(r.hp_before), num(r.hp_after),
+		clean(r.res), clean(r.wall),
+	}, "\t")
+end
+
+-- F9：把上次导出之后、最近一场范围内的事件追加进 gsCombatStats_events.tsv
+function gsCombatStats_Export()
+	if not meta.loaded then loadAcc() end
+	if not meta.loaded then
+		print("[gscs] 没有可读的 GAM 变量（先进游戏再按 F9）")
+		return 0
+	end
+	pcall(function() tickBattle(nowTicks(), areaResref()) end)
+	-- 已过完的 6 秒治疗桶先结算；当前这一轮未满的留在内存（F9 时忽略）
+	gsCombatStats_EvFlushHeal(false, nowTicks())
+	local ev = gscs.ev
+	if not ev then gsCombatStats_EvReset(); ev = gscs.ev end
+	local startSeq = gsCombatStats_EvStartSeq()
+	local rows, lastSeq = {}, 0
+	for i = 1, #ev.recs do
+		local r = ev.recs[i]
+		if (r.seq or 0) >= startSeq then
+			rows[#rows + 1] = gsCombatStats_EvRow(r)
+			lastSeq = r.seq
+		end
+	end
+	if #rows == 0 then
+		print(string.format("[gscs] 导出：无新事件（seq 起点 %d，内存 %d 条，cursor=%d）",
+			startSeq, #ev.recs, ev.cursor or 1))
+		return 0
+	end
+	if type(io) ~= "table" or type(io.open) ~= "function" then
+		print("[gscs] 导出失败：当前环境没有 io.open")
+		return 0
+	end
+	local path = gscs.EVENT_PATH or "gsCombatStats_events.tsv"
+	local needHeader = true
+	local okR, fr = pcall(io.open, path, "r")
+	if okR and fr then
+		local first = nil
+		pcall(function() first = fr:read("*l") end)
+		pcall(function() fr:close() end)
+		if first and first ~= "" then needHeader = false end
+	end
+	local okO, f = pcall(io.open, path, "a")
+	if not okO or not f then
+		print("[gscs] 导出失败：无法写 " .. path .. "（" .. tostring(f) .. "）")
+		return 0
+	end
+	local okW = true
+	if needHeader then
+		okW = pcall(f.write, f,
+			"seq\tbattle\tround\tt\ttick\tkind\tmember\ttarget\tdtype\tvalue\traw\thp_before\thp_after\tres\twall\n")
+	end
+	if okW and not ev.sessionMarked then
+		local stamp = ""
+		if type(os) == "table" and type(os.date) == "function" then
+			local okD, d = pcall(os.date, "%Y-%m-%d %H:%M:%S")
+			if okD and type(d) == "string" then stamp = d end
+		end
+		okW = pcall(f.write, f, "# session " .. stamp .. "\n")
+	end
+	if okW then
+		for i = 1, #rows do
+			if not pcall(f.write, f, rows[i] .. "\n") then okW = false; break end
+		end
+	end
+	pcall(f.flush, f)
+	pcall(function() f:close() end)
+	if not okW then
+		print("[gscs] 导出失败：写文件出错（" .. path .. "）")
+		return 0
+	end
+	ev.sessionMarked = true
+	ev.cursor = lastSeq + 1
+	-- 已导出（或早于最近一场窗口、以后也不会再导）的记录顺手清掉，长会话不涨内存
+	do
+		local recs = ev.recs
+		local n = 0
+		for i = 1, #recs do
+			local r = recs[i]
+			if (r.seq or 0) >= ev.cursor then n = n + 1; recs[n] = r end
+		end
+		for i = n + 1, #recs do recs[i] = nil end
+	end
+	print(string.format("[gscs] 导出 %d 条（seq %d..%d）→ %s", #rows, startSeq, lastSeq, path))
+	return #rows
+end
+
+-- Shift 是否按着（区分 F9 事件导出 / Shift+F9 文本快照）
+function gsCombatStats_ShiftDown()
+	if type(EEex_Key_IsDown) ~= "function" then return false end
+	local l, r = 0x400000E1, 0x400000E6   -- SDLK_LSHIFT / SDLK_RSHIFT
+	if type(SDL_Keycode) == "table" then
+		l = SDL_Keycode.SDLK_LSHIFT or l
+		r = SDL_Keycode.SDLK_RSHIFT or r
+	end
+	local ok, v = pcall(EEex_Key_IsDown, l)
+	if ok and v then return true end
+	ok, v = pcall(EEex_Key_IsDown, r)
+	return ok and v == true
+end
+
+------------------------------------------------------------
 function gsCombatStats_Dump()
 	if not meta.loaded then loadAcc() end
 	if not meta.loaded then
@@ -3635,7 +4048,7 @@ local function install()
 	end
 
 	gscs.installed = true
-	print("[gscs] 阶段1：伤害钩子已接管（统计已开启，F9 打印快照）")
+	print("[gscs] 阶段1：伤害钩子已接管（统计已开启，F9 导出事件 / Shift+F9 打印快照）")
 end
 
 ------------------------------------------------------------
@@ -3720,8 +4133,13 @@ if type(EEex_Key_AddPressedListener) == "function" then
 			local ok, err = pcall(gsCombatStats_PanelToggle)
 			if not ok then print("[gscs] 面板开关出错：" .. tostring(err)) end
 		elseif key == F9 then
-			local ok, err = pcall(gsCombatStats_Dump)
-			if not ok then print("[gscs] Dump 出错：" .. tostring(err)) end
+			if gsCombatStats_ShiftDown() then
+				local ok, err = pcall(gsCombatStats_Dump)
+				if not ok then print("[gscs] Dump 出错：" .. tostring(err)) end
+			else
+				local ok, err = pcall(gsCombatStats_Export)
+				if not ok then print("[gscs] 导出出错：" .. tostring(err)) end
+			end
 		end
 	end)
 end

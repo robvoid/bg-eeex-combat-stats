@@ -116,6 +116,8 @@ function EEex_Menu_GetTextWidthHeight(s, font, pt)
 	return #tostring(s) * 10, (pt or 10) + 4
 end
 EEex_Key_AddPressedListener = function(fn) listeners.key = fn end
+local G_shift = false   -- Shift 键状态（F9 = 导出事件 / Shift+F9 = 文本快照）
+function EEex_Key_IsDown(key) return G_shift == true end
 EEex_GameState_AddDestroyedListener = function(fn) listeners.destroyed = fn end
 EEex_GameState_AddInitializedListener = function(fn) listeners.initialized = fn end
 
@@ -616,7 +618,9 @@ G_portraits = {
 	[4] = makePortrait(4, "CHARBASE", "老队友", 0x14),
 }
 G_members = 3
-listeners.key(0x40000042)
+G_shift = true
+listeners.key(0x40000042)   -- Shift+F9 = 汇总快照（F9 本身改成事件导出，见 18 段）
+G_shift = false
 expect("快照标题", has("累计（存档"))
 expect("快照含会话行", has("本次会话"))
 expect("快照含 pure", has("pure=4"))
@@ -1596,6 +1600,199 @@ gsCombatStats_SetView("acc")
 Infinity_GetGameTicks = realTicks
 EEex_Area_GetVisible = realArea
 EEex_Sprite_GetInPortrait = realPortrait
+
+------------------------------------------------------------
+-- 18) F9 事件导出（gsCombatStats_events.tsv）
+--     每条 effect 出 dmg 行（有队员/召唤物输出时）+ taken 行（目标是队员/召唤物时）；
+--     召唤物归主人、dtype=summon；治疗每 6 秒合并一行；cursor 不重复；
+--     战斗结束补尾巴；新一场只导最近一场；读档/销毁清空。
+------------------------------------------------------------
+local function testEventExport()
+	local evPath = ".qwen/tmp/_stage1_events.tsv"
+	local function readAllEvents()
+		local f = io.open(evPath, "r")
+		if not f then return nil end
+		local text = f:read("*a")
+		f:close()
+		return text
+	end
+	local function eventRows()
+		local text = readAllEvents()
+		local out = {}
+		if not text then return out end
+		for line in text:gmatch("[^\r\n]+") do
+			if line:sub(1, 1) ~= "#" and line:sub(1, 4) ~= "seq\t" then
+				local cols = {}
+				for c in (line .. "\t"):gmatch("([^\t]*)\t") do cols[#cols + 1] = c end
+				out[#out + 1] = cols
+			end
+		end
+		return out
+	end
+
+	listeners.destroyed()
+	G_ticks = 2000000
+	G_song, G_enemy, G_area = 0, 0, "AR0001"
+	os.remove(evPath)
+	gs.EVENT_PATH = evPath
+	G_portraits = {
+		[0] = makePortrait(0, "CHARBASE", "贾希拉", 0x11),
+		[1] = makePortrait(1, "CHARBASE", "明斯克", 0x13),
+	}
+	G_members = 2
+	S()   -- 补读 GAM（loaded=true）
+
+	local evHero = makeSprite(0, 100, "CHARBASE", 0x11)
+	local evHero2 = makeSprite(1, 100, "CHARBASE", 0x13)
+	G_objects[evHero.m_id] = evHero
+	G_objects[evHero2.m_id] = evHero2
+
+	-- 18a) 还没战斗过：F9 提示无新事件，不建文件
+	output = {}
+	G_shift = false
+	listeners.key(0x40000042)
+	expect("导出：没事件时提示无新事件", has("无新事件"), table.concat(output, " | "))
+	expect("导出：无新事件不建文件", readAllEvents() == nil)
+
+	-- 18b) 第一场：队员打敌人（fire 30，res=SPPR304）
+	local e1 = makeSprite(-1, 100, "enemy")
+	hit(makeEffect({ flags = 8 * 65536, amt = 30, res = "SPPR304" }), evHero, e1, 70)
+	-- 敌人打明斯克（taken fire 7）
+	G_ticks = G_ticks + 1000
+	local e1b = makeSprite(-1, 100, "enemy")
+	hit(makeEffect({ flags = 8 * 65536, amt = 7 }), e1b, evHero2, 93)
+	-- 召唤物打敌人（dmg 归主人、dtype=summon 12）
+	G_ticks = G_ticks + 1000
+	local pet = makeSummon(evHero.m_id, 50, "pet", 0x9003)
+	local e1c = makeSprite(-1, 100, "enemy")
+	hit(makeEffect({ flags = 64 * 65536, amt = 12 }), pet, e1c, 88)
+	-- 召唤物挨打（taken 归主人、dtype=summon 5）
+	G_ticks = G_ticks + 1000
+	hit(makeEffect({ flags = 0, amt = 5 }), e1b, pet, 45)
+
+	-- 治疗：明斯克给贾希拉 10 + 10（第 0 轮），给召唤物 7（other）
+	G_ticks = G_ticks + 1000
+	heal(evHero2.m_id, evHero, 70, 80, 10)
+	G_ticks = G_ticks + 500
+	heal(evHero2.m_id, evHero, 80, 90, 10)
+	G_ticks = G_ticks + 500
+	heal(evHero2.m_id, pet, 45, 52, 7)
+	G_ticks = 2005500   -- 第 0 轮（0..6 s）还没过完
+	output = {}
+	listeners.key(0x40000042)   -- F9
+	local text1 = readAllEvents() or ""
+	local rows1 = eventRows()
+	expect("导出：表头存在", text1:sub(1, 4) == "seq\t", text1:sub(1, 40))
+	expect("导出：写 # session 标记", text1:find("# session ", 1, true) ~= nil)
+	expect("导出：首轮只导伤害/承伤 4 条（治疗未满 6 秒不导）", #rows1 == 4, tostring(#rows1))
+	expect("导出：控制台一条摘要", has("导出 4 条"), table.concat(output, " | "))
+	local r = rows1[1] or {}
+	expect("导出 dmg 行：队员=贾希拉 dtype=fire value=30 raw=30 hp 100->70 res=SPPR304",
+		r[6] == "dmg" and r[7] == "贾希拉" and r[8] == "enemy" and r[9] == "fire"
+			and r[10] == "30" and r[11] == "30" and r[12] == "100" and r[13] == "70"
+			and r[14] == "SPPR304",
+		table.concat(r, "|"))
+	expect("导出 dmg 行：battle=1 round=0 t=0.00 且首条有 wall",
+		r[2] == "1" and r[3] == "0" and r[4] == "0.00" and r[15] ~= "",
+		table.concat(r, "|"))
+	r = rows1[2] or {}
+	expect("导出 taken 行：队员=明斯克 dtype=fire value=7 hp 100->93",
+		r[6] == "taken" and r[7] == "明斯克" and r[8] == "enemy" and r[9] == "fire"
+			and r[10] == "7" and r[12] == "100" and r[13] == "93" and r[15] == "",
+		table.concat(r, "|"))
+	r = rows1[3] or {}
+	expect("导出 summon dmg 行：归主人、dtype=summon value=12",
+		r[6] == "dmg" and r[7] == "贾希拉" and r[9] == "summon"
+			and r[10] == "12" and r[13] == "88",
+		table.concat(r, "|"))
+	r = rows1[4] or {}
+	expect("导出 summon taken 行：归主人、dtype=summon value=5 hp 50->45",
+		r[6] == "taken" and r[7] == "贾希拉" and r[9] == "summon"
+			and r[10] == "5" and r[12] == "50" and r[13] == "45",
+		table.concat(r, "|"))
+
+	-- 第 1 轮（6 s 边界已过）：再一次治疗 → 第 0 轮两个桶结算（party 20 + other 7）
+	G_ticks = 2007000
+	heal(evHero2.m_id, evHero, 90, 95, 5)
+	output = {}
+	listeners.key(0x40000042)
+	local rows2 = eventRows()
+	expect("导出：第 0 轮两个治疗桶结算成 2 行（共 6 行）", #rows2 == 6, tostring(#rows2))
+	local hpParty, hpOther = nil, nil
+	for i = 5, 6 do
+		local x = rows2[i] or {}
+		if x[9] == "party" then hpParty = x elseif x[9] == "other" then hpOther = x end
+	end
+	hpParty = hpParty or {}
+	hpOther = hpOther or {}
+	expect("导出 heal party 行：明斯克->贾希拉 sum=20 hp 70->90 res=SPPR101",
+		hpParty[6] == "heal" and hpParty[7] == "明斯克" and hpParty[8] == "贾希拉"
+			and hpParty[3] == "0" and hpParty[4] == "0.00" and hpParty[10] == "20"
+			and hpParty[12] == "70" and hpParty[13] == "90" and hpParty[14] == "SPPR101",
+		table.concat(hpParty, "|"))
+	expect("导出 heal other 行：目标=pet sum=7 hp 45->52",
+		hpOther[6] == "heal" and hpOther[7] == "明斯克" and hpOther[8] == "pet"
+			and hpOther[9] == "other" and hpOther[10] == "7"
+			and hpOther[12] == "45" and hpOther[13] == "52",
+		table.concat(hpOther, "|"))
+
+	-- 第 2 轮：再一次治疗 → 第 1 轮桶（5）结算；F9 只导出它
+	G_ticks = 2013000
+	heal(evHero2.m_id, evHero, 95, 99, 4)
+	output = {}
+	listeners.key(0x40000042)
+	local rows3 = eventRows()
+	expect("导出：第 1 轮桶结算后多 1 行（共 7 行）", #rows3 == 7, tostring(#rows3))
+	local h1 = rows3[7] or {}
+	expect("导出 heal 行：round=1 t=6.00 sum=5 hp 90->95",
+		h1[6] == "heal" and h1[3] == "1" and h1[4] == "6.00" and h1[10] == "5"
+			and h1[12] == "90" and h1[13] == "95",
+		table.concat(h1, "|"))
+
+	-- 18c) 旧场留一条未导出事件 → 新一场开始（补出旧场尾巴桶 4）→ F9 只导新一场
+	G_ticks = 2014000
+	local e2x = makeSprite(-1, 100, "enemy")
+	hit(makeEffect({ flags = 8 * 65536, amt = 2 }), evHero, e2x, 98)
+	G_ticks = 2070000   -- 超 45 s 无伤害且引擎信号 0：先结束第 1 场，再开第 2 场
+	local e2 = makeSprite(-1, 100, "enemy")
+	hit(makeEffect({ flags = 8 * 65536, amt = 9 }), evHero, e2, 91)
+	output = {}
+	listeners.key(0x40000042)
+	local rows4 = eventRows()
+	expect("导出：新一场后只导本场 1 条（共 8 行）", #rows4 == 8, tostring(#rows4))
+	local last = rows4[8] or {}
+	expect("导出：新一场行 battle=2 dtype=fire value=9 且有 wall",
+		last[6] == "dmg" and last[2] == "2" and last[10] == "9"
+			and last[12] == "100" and last[13] == "91" and last[15] ~= "",
+		table.concat(last, "|"))
+	local sawGhost = false
+	for i = 1, #rows4 do
+		if (rows4[i][6] == "heal" and rows4[i][10] == "4")
+			or (rows4[i][6] == "dmg" and rows4[i][10] == "2") then
+			sawGhost = true
+		end
+	end
+	expect("导出：旧场未导出的事件（heal 4 / dmg 2）被跳过", not sawGhost)
+	expect("导出：导出后内存记录清空", #gs.ev.recs == 0, tostring(#gs.ev.recs))
+
+	-- 18d) 读档（时间倒退）：事件表 / cursor / battleNo 一起清空
+	G_ticks = 0
+	local e3 = makeSprite(-1, 100, "enemy")
+	hit(makeEffect({ flags = 8 * 65536, amt = 3 }), evHero, e3, 97)
+	expect("导出：读档后 seq/battleNo/cursor 归零重来",
+		gs.ev.seq == 1 and gs.ev.battleNo == 1 and gs.ev.cursor == 1,
+		string.format("seq=%s battleNo=%s cursor=%s",
+			tostring(gs.ev.seq), tostring(gs.ev.battleNo), tostring(gs.ev.cursor)))
+
+	-- 18e) 销毁会话：内存全清
+	listeners.destroyed()
+	expect("导出：会话销毁后清空事件表",
+		gs.ev.seq == 0 and gs.ev.battleNo == 0 and #gs.ev.recs == 0 and gs.ev.cursor == 1)
+
+	os.remove(evPath)
+	gs.EVENT_PATH = "gsCombatStats_events.tsv"
+end
+testEventExport()
 
 ------------------------------------------------------------
 -- 结果

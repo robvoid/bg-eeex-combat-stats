@@ -21,7 +21,7 @@ To check it worked, look for a successful install line in weidu.log and for M_GS
 
 [b][u]COMPONENT 1 - COMBAT STATISTICS[/u][/b]
 
-[b]F8[/b] opens / closes the panel; [b]F9[/b] dumps a text snapshot to the EEex console. F10 and F11 are unused.
+[b]F8[/b] opens / closes the panel; [b]F9[/b] appends the latest battle's per-event records to gsCombatStats_events.tsv in the game folder (Shift+F9 dumps a text snapshot to the EEex console); F10 and F11 are unused.
 
 [center][img]<<PASTE IMAGE URL: panel screenshot>>[/img][/center]
 

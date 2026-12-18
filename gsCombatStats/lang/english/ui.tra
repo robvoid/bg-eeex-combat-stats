@@ -5,7 +5,7 @@
 // menu.title
 @200 = ~Combat Stats~
 // menu.hotkey
-@201 = ~F8 panel · F9 dump~
+@201 = ~F8 open · F9 export~
 // menu.close
 @202 = ~Close~
 
@@ -116,7 +116,7 @@
 // help.controls.3
 @310 = ~In Detail, ◀ ▶ switch members.~
 // help.controls.4
-@311 = ~F8 panel; F9 dump; ? this page.~
+@311 = ~F8 panel; F9 export; Shift+F9 dump; ? help.~
 // help.controls.5
 @327 = ~Graph: click legend to solo; again to undo.~
 // help.h.defs

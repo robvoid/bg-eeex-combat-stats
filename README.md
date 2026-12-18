@@ -29,7 +29,14 @@
 
 ## 组件 1：战斗伤害统计
 
-**F8** 开关面板，**F9** 往 EEex 控制台打一份文本快照（F10 / F11 未占用）。
+**F8** 开关面板，**F9** 把最近一场战斗的逐事件记录追加到游戏根目录的 `gsCombatStats_events.tsv`
+（Shift+F9 往 EEex 控制台打一份文本快照；F10 / F11 未占用）。
+
+**F9 事件导出**：TSV，英文表头，列
+`seq battle round t tick kind member target dtype value raw hp_before hp_after res wall`。
+每场战斗逐条记 `dmg`（输出）/ `taken`（承伤）/ `heal`（治疗，按 6 秒一轮合并）；
+只记队员（召唤物归主人，type 记 `summon`），资源只记 resref。重复按 F9 只追加新事件；
+读档 / 回主菜单会清空内存里的导出进度。
 
 **主面板**
 

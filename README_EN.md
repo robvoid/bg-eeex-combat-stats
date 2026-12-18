@@ -32,7 +32,16 @@ in `override/` (WeiDU's exit code alone is not reliable). Make sure the game sta
 
 ## Component 1: Combat statistics
 
-**F8** opens / closes the panel; **F9** dumps a text snapshot to the EEex console. F10 / F11 are unused.
+**F8** opens / closes the panel; **F9** appends the latest battle's per-event records to
+`gsCombatStats_events.tsv` in the game folder (Shift+F9 dumps a text snapshot to the EEex console;
+F10 / F11 are unused).
+
+**F9 event export**: TSV with English headers
+`seq battle round t tick kind member target dtype value raw hp_before hp_after res wall`.
+Every effect yields a `dmg` row (plus a `taken` row when the target is on your side); healing is
+merged into one row per member per 6-second round; summons are credited to their owner with
+`summon` as the type; resources are recorded as resref only. Pressing F9 again appends only new
+events; loading a save or returning to the main menu clears the in-memory export cursor.
 
 **Main panel**
 

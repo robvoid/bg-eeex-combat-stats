@@ -794,11 +794,18 @@ uuid 取不到 → resref 非空且不是 CHARBASE → tag = 小写、非 [a-z0-
   （召唤物承伤，`tag → 数字`，见 2.2.1）与 `accHeal / accHealRecv / curHeal / curHealRecv /
   lastHeal / lastHealRecv`（见 2.2.2）。
 - `gsCombatStats_GetParty()`：只返回当前队伍的身份列表（面板需要时单独调）。
-- `gsCombatStats_Dump()`：往 EEex 控制台打一份累计 / 本场 / 上一场快照；默认绑 **F9**。
+- `gsCombatStats_Dump()`：往 EEex 控制台打一份累计 / 本场 / 上一场快照；默认绑 **Shift+F9**
+  （0.90.7 之后 F9 改成下面的事件导出）。
   每段按 tag 出行（`slotN tag=…: …`），并带一行「承伤」：
   `slotN tag=…: phys=… magic=… | 召唤物承伤=… | 治疗 队伍=… 其他=… 受到=…`；
   第一行之后还会按头像序打印**队伍身份**（`pidx / cidx / resref / tag / name / uuid`），
   用于核对「按谁记账」（见 2.3.1）。
+- `gsCombatStats_Export()`（**F9**）：把最近一场（进行中算本场，否则上一场）的逐事件记录追加到游戏根目录
+  `gsCombatStats_events.tsv`（15 列 TSV，英文表头：`seq battle round t tick kind member target dtype value
+  raw hp_before hp_after res wall`）。一条伤害 effect 出 `dmg` 行，目标是队员 / 队员召唤物时再出 `taken` 行；
+  治疗按（成员 + `party`/`other` 桶）每 6 秒合并一行，未满 6 秒的桶 F9 时不导出（战斗结束补一条）；
+  召唤物归主人、`dtype=summon`；资源只记 resref。起点 `max(cursor, 最近一场的 startSeq)`，
+  `cursor` / 事件表全在内存（销毁 / 读档清空），重复按 F9 只追加新事件。完整规则见 `docs/开发说明.md`「F9 事件导出」。
 
 ### 2.5 「一场战斗」的边界（这是 Part 1 唯一的真设计题）
 

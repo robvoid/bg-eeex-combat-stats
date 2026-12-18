@@ -21,7 +21,7 @@
 
 [b][u]组件 1 · 战斗伤害统计[/u][/b]
 
-[b]F8[/b] 开关面板，[b]F9[/b] 往 EEex 控制台打一份文本快照；F10 / F11 未占用。
+[b]F8[/b] 开关面板，[b]F9[/b] 把最近一场战斗的逐事件记录追加到游戏根目录的 gsCombatStats_events.tsv（Shift+F9 往 EEex 控制台打文本快照）；F10 / F11 未占用。
 
 [center][img]<<粘贴图片地址：面板截图>>[/img][/center]
 
