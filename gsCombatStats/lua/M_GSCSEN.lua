@@ -20,6 +20,7 @@ GSCS_L10N_TABLES["en_US"] = {
 	["col.next"] = "Next ▶",
 	["col.value"] = "Value",
 	["col.type"] = "Type",
+	["col.out_avg"] = "Out / Avg",
 	["title.cur"] = "%s · %ds · DPR peak %s avg %s · best hit %s",
 	["title.last"] = "%s · %ds · DPR peak %s avg %s · best hit %s",
 	["title.acc"] = "%s · team best DPR %s · best hit %s",
@@ -74,4 +75,5 @@ GSCS_L10N_TABLES["en_US"] = {
 	["help.notes.4"] = "Total ≠ current + previous.",
 	["help.notes.5"] = "4+ digits use K / M / B.",
 	["help.controls.5"] = "Graph: click legend to solo; again to undo.",
+	["help.notes.6"] = "Out / Avg: total ÷ rounds; not in Total.",
 }

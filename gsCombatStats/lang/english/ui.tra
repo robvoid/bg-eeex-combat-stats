@@ -36,6 +36,8 @@
 @226 = ~Value~
 // col.type
 @227 = ~Type~
+// col.out_avg
+@228 = ~Out / Avg~
 
 // title.cur
 @230 = ~%s · %ds · DPR peak %s avg %s · best hit %s~
@@ -149,3 +151,5 @@
 @325 = ~Total ≠ current + previous.~
 // help.notes.5
 @326 = ~4+ digits use K / M / B.~
+// help.notes.6
+@328 = ~Out / Avg: total ÷ rounds; not in Total.~

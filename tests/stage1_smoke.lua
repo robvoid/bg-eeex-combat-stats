@@ -659,15 +659,34 @@ expect("面板：召唤物承伤", gsCombatStats_PanelTaken(0) == "0 / 0 / 12", 
 expect("面板：治疗", gsCombatStats_PanelHeal(0) == "35 / 10 / 0", tostring(gsCombatStats_PanelHeal(0)))
 expect("面板：被治疗", gsCombatStats_PanelHeal(1) == "0 / 0 / 35", tostring(gsCombatStats_PanelHeal(1)))
 expect("面板：累计标题", gsCombatStats_PanelTitle():find("累计") ~= nil, tostring(gsCombatStats_PanelTitle()))
+expect("面板：累计列头不带平均", gsCombatStats_PanelColOut() == "输出", tostring(gsCombatStats_PanelColOut()))
 
 gsCombatStats_SetView("cur")
 expect("面板：本场标题", gsCombatStats_PanelTitle():find("本场") ~= nil, tostring(gsCombatStats_PanelTitle()))
+expect("面板：本场列头带平均", gsCombatStats_PanelColOut() == "输出 / 均DPR", tostring(gsCombatStats_PanelColOut()))
 local sumCur = 0
 for t = 1, 15 do
 	sumCur = sumCur + (st.cur["u11"][t] or 0) + ((st.curSummonBy["u11"] or {})[t] or 0)
 end
-expect("面板：本场输出（含召唤物）", gsCombatStats_PanelOut(0) == tostring(sumCur),
-	tostring(gsCombatStats_PanelOut(0)) .. " vs " .. tostring(sumCur))
+local curDur = math.max(1, (st.battle.lastTick - st.battle.startTick) / gs.TICKS_PER_SEC)
+local curExp = tostring(sumCur)
+if sumCur ~= 0 then curExp = curExp .. " / " .. gsCombatStats_Num(sumCur / math.max(1, curDur / 6)) end
+expect("面板：本场输出 / 均DPR（含召唤物）", gsCombatStats_PanelOut(0) == curExp,
+	tostring(gsCombatStats_PanelOut(0)) .. " vs " .. curExp)
+
+gsCombatStats_SetView("last")
+expect("面板：上一场列头带平均", gsCombatStats_PanelColOut() == "输出 / 均DPR", tostring(gsCombatStats_PanelColOut()))
+local sumLast = 0
+for t = 1, 15 do
+	sumLast = sumLast + ((st.last["u11"] or {})[t] or 0) + ((st.lastSummonBy["u11"] or {})[t] or 0)
+end
+local lastExp = ""
+if (st.lastDuration or 0) > 0 then
+	lastExp = tostring(sumLast)
+	if sumLast ~= 0 then lastExp = lastExp .. " / " .. gsCombatStats_Num(sumLast / math.max(1, st.lastDuration / 6)) end
+end
+expect("面板：上一场输出 / 均DPR", gsCombatStats_PanelOut(0) == lastExp,
+	tostring(gsCombatStats_PanelOut(0)) .. " vs " .. lastExp)
 gsCombatStats_SetView("acc")
 
 ------------------------------------------------------------
@@ -691,6 +710,7 @@ expect("排序：按输出，第一行是贾希拉", gsCombatStats_PanelName(0) 
 
 gsCombatStats_SetView("type")
 expect("类型：列头改成类型", gsCombatStats_PanelColMember() == "类型")
+expect("类型：输出列头是数值（不带平均）", gsCombatStats_PanelColOut() == "数值", tostring(gsCombatStats_PanelColOut()))
 expect("类型：承伤列头变成上一人", gsCombatStats_PanelColTaken() == "◀ 上一人",
 	tostring(gsCombatStats_PanelColTaken()))
 expect("类型：治疗列头变成下一人", gsCombatStats_PanelColHeal() == "下一人 ▶",
@@ -1209,6 +1229,7 @@ expect("i18n：明细视图与类型列头分开", gsCombatStats_T("view.type") 
 	and gsCombatStats_T("col.type") == "类型",
 	gsCombatStats_T("view.type") .. " / " .. gsCombatStats_T("col.type"))
 expect("i18n：中文类型名", gsCombatStats_T("type.fire") == "火", gsCombatStats_T("type.fire"))
+expect("i18n：中文平均列头", gsCombatStats_T("col.out_avg") == "输出 / 均DPR", gsCombatStats_T("col.out_avg"))
 expect("i18n：中文标题格式",
 	gsCombatStats_TF("title.acc", "累计", "1.2K", "87(火)") == "累计 · 全队最高 DPR 1.2K · 最高单次 87(火)",
 	gsCombatStats_TF("title.acc", "累计", "1.2K", "87(火)"))
@@ -1217,6 +1238,7 @@ G_lang = "en_US"
 for _, fn in ipairs(G_translationListeners) do fn() end
 expect("i18n：英文视图名", gsCombatStats_T("view.cur") == "Current", gsCombatStats_T("view.cur"))
 expect("i18n：英文类型名", gsCombatStats_T("type.fire") == "Fire", gsCombatStats_T("type.fire"))
+expect("i18n：英文平均列头", gsCombatStats_T("col.out_avg") == "Out / Avg", gsCombatStats_T("col.out_avg"))
 expect("i18n：英文标题格式",
 	gsCombatStats_TF("title.acc", "Total", "1.2K", "87(Fire)") == "Total · team best DPR 1.2K · best hit 87(Fire)",
 	gsCombatStats_TF("title.acc", "Total", "1.2K", "87(Fire)"))
@@ -1276,6 +1298,11 @@ expect("帮助：点「数据定义」后右侧换段",
 	tostring(gsCombatStats_HelpCatHead()) .. "|" .. tostring(gsCombatStats_HelpTab("defs")))
 expect("帮助：数据定义 8 行、第 9 行空",
 	gsCombatStats_HelpRow(8) ~= "" and gsCombatStats_HelpRow(9) == "")
+gsCombatStats_HelpPick("notes")
+expect("帮助：口径 6 条（第 6 条讲均DPR）",
+	gsCombatStats_HelpRow(6) ~= "" and gsCombatStats_HelpRow(7) == ""
+		and gsCombatStats_HelpRow(6):find("均DPR", 1, true) ~= nil,
+	tostring(gsCombatStats_HelpRow(6)))
 gsCombatStats_HelpPick("views")
 expect("帮助：子项只在帮助页可见", gsCombatStats_HelpVis() == true)
 expect("帮助：页脚留空", gsCombatStats_PanelFooter() == "")
@@ -1858,6 +1885,71 @@ local function testLogRotation()
 	gs.LOG_FILE, gs.LOG_PATH, gs.LOG_MAX = savedFile, savedPath, savedMax
 end
 testLogRotation()
+
+------------------------------------------------------------
+-- 20) 面板「输出 / 均DPR」列（仅本场 / 上一场，纯展示）
+------------------------------------------------------------
+local function testAvgDprColumn()
+	listeners.destroyed()
+	G_ticks = 3000000
+	G_song, G_enemy, G_area = 0, 0, "AR0001"
+	G_portraits = {
+		[0] = makePortrait(0, "CHARBASE", "贾希拉", 0x11),
+		[1] = makePortrait(1, "CHARBASE", "明斯克", 0x13),
+	}
+	G_members = 2
+	S()
+	gsCombatStats_SetView("cur")
+	expect("均DPR：没开打时本场整格留空", gsCombatStats_PanelOut(0) == "", tostring(gsCombatStats_PanelOut(0)))
+	expect("均DPR：本场列头带平均", gsCombatStats_PanelColOut() == "输出 / 均DPR",
+		tostring(gsCombatStats_PanelColOut()))
+	gsCombatStats_SetView("last")
+	expect("均DPR：没有上一场时整格留空", gsCombatStats_PanelOut(0) == "", tostring(gsCombatStats_PanelOut(0)))
+	gsCombatStats_SetView("acc")
+	local function u11AccTotal()
+		local stt = S()
+		local tot = 0
+		for t = 1, 15 do
+			tot = tot + ((stt.acc["u11"] or {})[t] or 0) + ((stt.accSummonBy["u11"] or {})[t] or 0)
+		end
+		return tot
+	end
+	expect("均DPR：累计列头不带平均", gsCombatStats_PanelColOut() == "输出",
+		tostring(gsCombatStats_PanelColOut()))
+	expect("均DPR：累计输出不带「 / 」",
+		gsCombatStats_PanelOut(0) == gsCombatStats_Num(u11AccTotal())
+			and gsCombatStats_PanelOut(0):find(" / ", 1, true) == nil,
+		tostring(gsCombatStats_PanelOut(0)))
+
+	local heroA = makeSprite(0, 100, "CHARBASE", 0x11)
+	local heroB = makeSprite(1, 100, "CHARBASE", 0x13)
+	G_objects[heroA.m_id] = heroA
+	G_objects[heroB.m_id] = heroB
+	local t0 = G_ticks
+	local e = makeSprite(-1, 2000, "enemy")
+	hit(makeEffect({ flags = 8 * 65536, amt = 600 }), heroA, e, 1400)
+	G_ticks = t0 + 6000
+	hit(makeEffect({ flags = 8 * 65536, amt = 200 }), heroA, e, 1200)
+	G_ticks = t0 + 12000
+	hit(makeEffect({ flags = 8 * 65536, amt = 100 }), heroA, e, 1100)
+	-- 12 秒 = 2 轮；u11 总输出 900 → 均DPR 450
+	gsCombatStats_SetView("cur")
+	expect("均DPR：本场行 0 是输出最高的贾希拉", gsCombatStats_PanelName(0) == "贾希拉",
+		tostring(gsCombatStats_PanelName(0)))
+	expect("均DPR：本场输出 900 / 均DPR 450（12 秒 = 2 轮）", gsCombatStats_PanelOut(0) == "900 / 450",
+		tostring(gsCombatStats_PanelOut(0)))
+	local zeroOut = nil
+	for i = 0, 5 do
+		if gsCombatStats_PanelName(i) == "明斯克" then zeroOut = gsCombatStats_PanelOut(i) end
+	end
+	expect("均DPR：本场 0 输出队员只显示 0", zeroOut == "0", tostring(zeroOut))
+	expect("均DPR：标题团队均 DPR 等于个人均值（450）",
+		gsCombatStats_PanelTitle():find("均 450", 1, true) ~= nil, gsCombatStats_PanelTitle())
+	gsCombatStats_SetView("acc")
+	expect("均DPR：累计仍是纯总输出", gsCombatStats_PanelOut(0) == gsCombatStats_Num(u11AccTotal())
+		and gsCombatStats_PanelOut(0):find(" / ", 1, true) == nil, tostring(gsCombatStats_PanelOut(0)))
+end
+testAvgDprColumn()
 
 ------------------------------------------------------------
 -- 结果

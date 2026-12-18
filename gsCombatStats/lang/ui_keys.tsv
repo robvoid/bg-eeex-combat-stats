@@ -22,6 +22,7 @@
 225	col.next	-	216	13
 226	col.value	-	80	15
 227	col.type	-	112	15
+228	col.out_avg	-	152	15
 
 230	title.cur	view:view,sec:int,peak:num,avg:num,hit:num	545	14
 231	title.last	view:view,sec:int,peak:num,avg:num,hit:num	545	14
@@ -81,3 +82,4 @@
 324	help.notes.3	-	550	16
 325	help.notes.4	-	550	16
 326	help.notes.5	-	550	16
+328	help.notes.6	-	550	16

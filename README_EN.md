@@ -62,6 +62,10 @@ Controls: click a column header to sort (Output → Taken → Heal → name, cyc
 open Detail; `◀ ▶` switch members there; click a legend entry in Graph to show only that member (click
 again to undo).
 
+In Current / Prev, each member's **Out** column shows `total / avg DPR` (e.g. `8.03K / 455`; avg DPR =
+the member's total ÷ rounds, summons included). Total shows plain output (no average), Detail shows the
+type values.
+
 **Detail view, sorted by damage type (high to low)**
 
 <img src="docs/details.png" alt="Detail view for one member">

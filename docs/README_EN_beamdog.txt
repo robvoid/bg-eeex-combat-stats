@@ -37,6 +37,8 @@ One row per member: [b]Output[/b] (the member plus their summons; negative value
 
 [b]Controls:[/b] click a column header to sort (Output, Taken, Heal, name - cycling); click a member row to open Detail; click a legend entry in Graph to show only that member (click again to undo).
 
+In Current / Prev, each member's Out column shows "total / avg DPR" (the member's total divided by rounds); Total shows plain output.
+
 [center][img]<<PASTE IMAGE URL: graph screenshot>>[/img][/center]
 
 [b][u]READING THE NUMBERS[/u][/b]

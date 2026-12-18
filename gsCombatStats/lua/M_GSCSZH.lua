@@ -20,6 +20,7 @@ GSCS_L10N_TABLES["zh_CN"] = {
 	["col.next"] = "下一人 ▶",
 	["col.value"] = "数值",
 	["col.type"] = "类型",
+	["col.out_avg"] = "输出 / 均DPR",
 	["title.cur"] = "%s · %d 秒 · 最高 DPR %s 均 %s · 最高单次 %s",
 	["title.last"] = "%s · %d 秒 · 最高 DPR %s 均 %s · 最高单次 %s",
 	["title.acc"] = "%s · 全队最高 DPR %s · 最高单次 %s",
@@ -74,4 +75,5 @@ GSCS_L10N_TABLES["zh_CN"] = {
 	["help.notes.4"] = "累计 ≠ 本场 + 上一场。",
 	["help.notes.5"] = "4 位以上数字用 K/M/B。",
 	["help.controls.5"] = "曲线页点图例：只看该人；再点取消。",
+	["help.notes.6"] = "均DPR＝个人总输出 ÷ 轮数（同标题「均」）；累计页不显示。",
 }

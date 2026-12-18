@@ -3080,9 +3080,13 @@ function gsCombatStats_PanelColMember()
 	return (gscs.view == "type") and gsCombatStats_T("col.type") or gsCombatStats_T("col.member")
 end
 
+-- 列头按视图分开：只有本场 / 上一场带平均（输出 / 均DPR）；累计没有平均用 col.out，
+-- 明细是类型数值用 col.value。三页共用带平均的列头会让玩家以为那两页缺了数据。
 function gsCombatStats_PanelColOut()
 	if gscs.view == "graph" or gscs.view == "help" then return "" end
-	return (gscs.view == "type") and gsCombatStats_T("col.value") or gsCombatStats_T("col.out")
+	if gscs.view == "type" then return gsCombatStats_T("col.value") end
+	if gscs.view == "cur" or gscs.view == "last" then return gsCombatStats_T("col.out_avg") end
+	return gsCombatStats_T("col.out")
 end
 
 function gsCombatStats_PanelColTaken()
@@ -3145,7 +3149,17 @@ function gsCombatStats_PanelOut(i)
 	end
 	local info = panelInfo(i)
 	if not info then return "" end
-	return gsCombatStats_Num(OUT.total(info.tag))
+	local total = OUT.total(info.tag)
+	if gscs.view == "cur" or gscs.view == "last" then
+		-- 本场 / 上一场：「总输出 / 均DPR」。均DPR = 个人总输出 ÷ 轮数（同标题「均」的 roundsOf）；
+		-- 没有战斗（没有时长）整格留空；该队员 0 输出只显示 0（不打「/ 0」）。
+		local _, _, dur = secSet()
+		if not dur or dur <= 0 then return "" end
+		local txt = gsCombatStats_Num(total)
+		if total == 0 then return txt end
+		return txt .. " / " .. gsCombatStats_Num(total / roundsOf(dur))
+	end
+	return gsCombatStats_Num(total)
 end
 
 -- 承伤 / 治疗各拆成三格（物理·非物·召唤 / 队·其他·被治），
@@ -3308,6 +3322,7 @@ local HELP_DEF_KEYS = {
 }
 local HELP_NOTE_KEYS = {
 	"help.notes.1", "help.notes.2", "help.notes.3", "help.notes.4", "help.notes.5",
+	"help.notes.6",
 }
 local HELP_LINES = {
 	views = HELP_VIEW_KEYS,
