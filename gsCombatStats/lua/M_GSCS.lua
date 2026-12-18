@@ -85,33 +85,71 @@ gscs.HEAL_ACCOUNT = true    -- 治疗入账（0.8.2 起默认开）：无来源�
 gscs.DEBUG_HEAL = true      -- 有实际回血的治疗打一行（含来源 id / sourceType / resref）；0 回血的噪声不写
 gscs.DEBUG_HOOK = false     -- 装治疗钩子的每一步细节（自检 / 签名 / 死区探针 / 入口出口地址）——默认只留「已安装」一行
 gscs.LOG_FILE = true        -- 关键步骤与 HL 同时写游戏目录的 gsCombatStats.log（崩溃后还在）
+gscs.LOG_PATH = "gsCombatStats.log"
+gscs.LOG_MAX = 10 * 1024 * 1024  -- 日志上限（字节）：超了就把旧文件轮转成 <名>.old（只留一份）；0 = 不限
 
 ------------------------------------------------------------
 -- 崩溃安全的步骤日志
 --   EEex 只往控制台 print，进程一崩窗口就跟着没了；所以关键步骤同时写文件，
 --   每行 flush + close（不依赖缓冲），崩在哪一步看最后一行即可。
 --   路径相对游戏根目录（和 BuffBot 的 log 同一写法）。
+--   轮转：文件达到 LOG_MAX 后，下一条日志之前先把旧文件改名成 .old 再重建；
+--   每次写都量大小太浪费，写满 256 KB（上限很小时按上限的一半）才量一次。
 ------------------------------------------------------------
-local LOG_PATH = "gsCombatStats.log"
-local logUsable = nil
+local LOG = { usable = nil, checked = false, bytes = 0 }
+
+function LOG.size(path)
+	local ok, f = pcall(io.open, path, "r")
+	if not ok or not f then return 0 end
+	local okS, sz = false, 0
+	if type(f.seek) == "function" then okS, sz = pcall(f.seek, f, "end") end
+	pcall(f.close, f)
+	if okS and type(sz) == "number" then return sz end
+	return 0
+end
+
+function LOG.rotate(path)
+	local old = path .. ".old"
+	if type(os) == "table" and type(os.rename) == "function" then
+		if type(os.remove) == "function" then pcall(os.remove, old) end
+		if pcall(os.rename, path, old) then return end
+	end
+	-- 改名失败（被占用 / 没有 os.rename）：退而求其次，清空当前文件
+	local ok, f = pcall(io.open, path, "w")
+	if ok and f then pcall(f.close, f) end
+end
 
 local function fileLog(msg)
 	if gscs.LOG_FILE == false then return end
-	if logUsable == nil then
-		logUsable = (type(io) == "table" and type(io.open) == "function")
+	if LOG.usable == nil then
+		LOG.usable = (type(io) == "table" and type(io.open) == "function")
 	end
-	if not logUsable then return end
+	if not LOG.usable then return end
 
-	local ok, f = pcall(io.open, LOG_PATH, "a")
-	if not ok or not f then return end
-
+	local path = gscs.LOG_PATH or "gsCombatStats.log"
 	local ts = ""
 	if type(os) == "table" and type(os.date) == "function" then
 		local okD, d = pcall(os.date, "%H:%M:%S ")
 		if okD and type(d) == "string" then ts = d end
 	end
+	local line = ts .. msg .. "\n"
 
-	pcall(f.write, f, ts .. msg .. "\n")
+	local maxLog = tonumber(gscs.LOG_MAX) or 0
+	if maxLog > 0 then
+		LOG.bytes = LOG.bytes + #line
+		local every = 262144
+		if maxLog < every * 2 then every = math.max(1, math.floor(maxLog / 2)) end
+		if (not LOG.checked) or LOG.bytes >= every then
+			LOG.checked = true
+			LOG.bytes = 0
+			if LOG.size(path) >= maxLog then LOG.rotate(path) end
+		end
+	end
+
+	local ok, f = pcall(io.open, path, "a")
+	if not ok or not f then return end
+
+	pcall(f.write, f, line)
 	pcall(f.flush, f)
 	pcall(f.close, f)
 end

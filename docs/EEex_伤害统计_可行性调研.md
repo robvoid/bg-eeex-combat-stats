@@ -568,7 +568,8 @@ gsdmg_hlr<slot>     被治疗
   HP 上涨即算「被治疗」，但**拿不到提供者**（没有 `srcId`），只能做「被治疗总量」。
 - **崩溃日志**：EEex 本身不写文件（`EEex_FunctionLog` 只是 `print`，`EEex.ini` 无日志项），但
   ① 游戏 Lua 有 `io`（同工作区的 BuffBot 在游戏内用 `io.open` / `os.date`），`M_GSCS.lua` 用它把
-  启动 / 安装步骤 / 每条 `HL` 追加到游戏根目录的 `gsCombatStats.log`，**每行 flush + close**；
+  启动 / 安装步骤 / 每条 `HL` 追加到游戏根目录的 `gsCombatStats.log`，**每行 flush + close**（超过 `gscs.LOG_MAX`
+  （默认 10 MB）时轮转为 `gsCombatStats.log.old`，只留一份）；
   ② 另外 `EEex/loader/InfinityLoader.ini` 里有个 `LogFile=`（默认空），填上文件名就能把**整个控制台
   输出**镜像到文件，进程崩了也留得住——比改 Lua 更省事。
 

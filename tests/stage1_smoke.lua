@@ -1795,6 +1795,71 @@ end
 testEventExport()
 
 ------------------------------------------------------------
+-- 19) gsCombatStats.log 轮转：超过 gscs.LOG_MAX 后旧文件改名成 .old 再重建
+------------------------------------------------------------
+local function testLogRotation()
+	local logPath = ".qwen/tmp/_stage1_log.log"
+	local oldPath = logPath .. ".old"
+	local function readText(p)
+		local f = io.open(p, "r")
+		if not f then return nil end
+		local t = f:read("*a")
+		f:close()
+		return t
+	end
+	local function lineCount(t)
+		local n = 0
+		if t then for _ in t:gmatch("\n") do n = n + 1 end end
+		return n
+	end
+
+	os.remove(logPath)
+	os.remove(oldPath)
+	local savedFile, savedPath, savedMax = gs.LOG_FILE, gs.LOG_PATH, gs.LOG_MAX
+	gs.LOG_FILE = true
+	gs.LOG_PATH = logPath
+	gs.LOG_MAX = 500
+	local msg = string.rep("x", 100)   -- 时间戳 9 + 100 + 换行 = 110 字节/行
+	for i = 1, 10 do gs.fileLog(msg .. i) end
+	local cur, oldT = readText(logPath), readText(oldPath)
+	expect("日志轮转：超过上限后生成 .old", oldT ~= nil and #oldT >= 500, tostring(oldT and #oldT))
+	expect("日志轮转：轮转前后行数相加等于写入总数（10）",
+		lineCount(oldT) + lineCount(cur) == 10,
+		tostring(lineCount(oldT)) .. "+" .. tostring(lineCount(cur)))
+	expect("日志轮转：新文件接住轮转后的最后一行", cur ~= nil and cur:find(msg .. "10\n", 1, true) ~= nil)
+	local nBefore = lineCount(cur)
+	gs.fileLog(msg .. "11")
+	expect("日志轮转：之后继续追加到新文件", lineCount(readText(logPath)) == nBefore + 1, tostring(lineCount(readText(logPath))))
+
+	-- LOG_MAX = 0：不限大小，永远不轮转
+	os.remove(logPath)
+	os.remove(oldPath)
+	gs.LOG_MAX = 0
+	for i = 1, 20 do gs.fileLog(msg .. i) end
+	expect("日志轮转：LOG_MAX=0 不轮转、不建 .old",
+		readText(oldPath) == nil and lineCount(readText(logPath)) == 20,
+		tostring(lineCount(readText(logPath))))
+
+	-- 只留一份 .old：继续写会再次轮转并覆盖旧 .old
+	os.remove(logPath)
+	os.remove(oldPath)
+	gs.LOG_MAX = 500
+	for i = 1, 21 do gs.fileLog(msg .. i) end
+	local cur2, old2 = readText(logPath), readText(oldPath)
+	expect("日志轮转：多次轮转后 .old 只留最近一份（不含第 1 行）",
+		old2 ~= nil and #old2 >= 500 and old2:find(msg .. "1\n", 1, true) == nil,
+		tostring(old2 and #old2))
+	expect("日志轮转：当前文件始终收着最后一行且未超上限太多",
+		cur2 ~= nil and cur2:find(msg .. "21\n", 1, true) ~= nil and #cur2 < 1000,
+		tostring(cur2 and #cur2))
+
+	os.remove(logPath)
+	os.remove(oldPath)
+	gs.LOG_FILE, gs.LOG_PATH, gs.LOG_MAX = savedFile, savedPath, savedMax
+end
+testLogRotation()
+
+------------------------------------------------------------
 -- 结果
 ------------------------------------------------------------
 if #failures > 0 then
