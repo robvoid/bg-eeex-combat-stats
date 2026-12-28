@@ -7,7 +7,7 @@ An EEex plugin for Baldur's Gate II: Enhanced Edition / EET. Two components; ins
 [*][b]Component 2 - Overkill balancing[/b]: pulls "X% of max HP", "set HP to 1" and "one hit for thousands" damage from overpowered mods back to sane numbers, with a whitelist so scripted kills and special abilities pass through untouched.
 [/list]
 
-[b]Version 0.91.0[/b] - requires BG2EE 2.6.6 / 2.7.3 or EET, plus EEex (verified against v1.3.1; launch the game with InfinityLoader.exe).
+[b]Version 0.91.1[/b] - requires BG2EE 2.6.6 / 2.7.3 or EET, plus EEex (verified against v1.3.1; launch the game with InfinityLoader.exe).
 
 [b][u]INSTALLATION[/u][/b]
 
@@ -25,7 +25,7 @@ To check it worked, look for a successful install line in weidu.log and for M_GS
 
 [center][img]<<PASTE IMAGE URL: panel screenshot>>[/img][/center]
 
-One row per member: [b]Output[/b] (the member plus their summons; negative values subtract), [b]Taken[/b] (Phys / Mag / Summ), [b]Heal[/b] (Party / Oth / Recv). Five buttons at the bottom switch views; the question mark at the bottom right opens help.
+One row per member: [b]Output[/b] (the member plus their summons; negative values subtract), [b]Taken[/b] (Phys / Magic / Summon), [b]Heal[/b] (Party / Other / Recv). Taken and Heal use a two-row header (group on top, aligned sub-columns below); the - / + icon at the right of each group switches it to compact mode (Taken: Member / Summon; Heal: Given / Recv, third column blank). The choice persists across views and is saved in the save; Detail / Graph hide the switches. Five buttons at the bottom switch views; the question mark at the bottom right opens help.
 
 [list]
 [*][b]Total[/b] - history for this save, kept across fights and sessions. The title shows the party's best-ever DPR and best hit.

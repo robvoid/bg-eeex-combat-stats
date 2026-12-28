@@ -16,8 +16,8 @@
 
 220	col.member	-	112	15
 221	col.out	-	80	15
-222	col.taken	-	216	13
-223	col.heal	-	216	13
+222	col.taken	-	216	15
+223	col.heal	-	216	15
 224	col.prev	-	216	13
 225	col.next	-	216	13
 226	col.value	-	80	15
@@ -54,6 +54,16 @@
 274	type.other	-	732	16
 275	type.summon	-	732	16
 
+276	col.taken.phys	-	64	13
+277	col.taken.magic	-	64	13
+278	col.taken.summon	-	64	13
+279	col.taken.own	-	64	13
+280	col.taken.csummon	-	64	13
+281	col.heal.party	-	64	13
+282	col.heal.other	-	64	13
+283	col.heal.recv	-	64	13
+284	col.heal.provide	-	64	13
+
 300	help.title	-	498	15
 301	help.h.views	-	550	17
 302	help.views.1	-	550	16
@@ -83,3 +93,5 @@
 325	help.notes.4	-	550	16
 326	help.notes.5	-	550	16
 328	help.notes.6	-	550	16
+329	help.notes.7	-	550	16
+330	help.notes.8	-	550	16

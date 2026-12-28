@@ -21,7 +21,7 @@ menu
 	label
 	{
 		name "GSCS_Bg"
-		area 120 130 840 360
+		area 120 130 840 366
 		enabled true
 		rectangle 0
 		rectangle opacity 1000
@@ -174,7 +174,7 @@ menu
 
 	text
 	{
-		area 140 184 120 24
+		area 140 172 120 22
 		enabled true
 		action "gsCombatStats_SetSort('name')"
 		actionAlt "gsCombatStats_SetSort('name')"
@@ -186,7 +186,7 @@ menu
 
 	text
 	{
-		area 268 184 160 24
+		area 268 172 160 22
 		enabled true
 		action "gsCombatStats_SetSort('out')"
 		actionAlt "gsCombatStats_SetSort('out')"
@@ -198,11 +198,34 @@ menu
 
 	text
 	{
-		area 436 184 224 24
+		area 436 172 224 22
 		enabled true
 		action "gsCombatStats_HeaderClick('taken')"
 		actionAlt "gsCombatStats_HeaderClick('taken')"
 		text lua "gsCombatStats_PanelColTaken()"
+		text point 15
+		text align center center
+		text color 220 200 160 255
+	}
+
+	text
+	{
+		area 672 172 224 22
+		enabled true
+		action "gsCombatStats_HeaderClick('heal')"
+		actionAlt "gsCombatStats_HeaderClick('heal')"
+		text lua "gsCombatStats_PanelColHeal()"
+		text point 15
+		text align center center
+		text color 220 200 160 255
+	}
+
+	-- 第二行子列标题：全量三列 / 紧凑两列（复用前两格，第三格留空）
+	text
+	{
+		area 436 194 72 20
+		enabled true
+		text lua "gsCombatStats_PanelSubTaken(1)"
 		text point 13
 		text align center center
 		text color 220 200 160 255
@@ -210,12 +233,79 @@ menu
 
 	text
 	{
-		area 672 184 224 24
+		area 512 194 72 20
 		enabled true
-		action "gsCombatStats_HeaderClick('heal')"
-		actionAlt "gsCombatStats_HeaderClick('heal')"
-		text lua "gsCombatStats_PanelColHeal()"
+		text lua "gsCombatStats_PanelSubTaken(2)"
 		text point 13
+		text align center center
+		text color 220 200 160 255
+	}
+
+	text
+	{
+		area 588 194 72 20
+		enabled true
+		text lua "gsCombatStats_PanelSubTaken(3)"
+		text point 13
+		text align center center
+		text color 220 200 160 255
+	}
+
+
+	text
+	{
+		area 672 194 72 20
+		enabled true
+		text lua "gsCombatStats_PanelSubHeal(1)"
+		text point 13
+		text align center center
+		text color 220 200 160 255
+	}
+
+	text
+	{
+		area 748 194 72 20
+		enabled true
+		text lua "gsCombatStats_PanelSubHeal(2)"
+		text point 13
+		text align center center
+		text color 220 200 160 255
+	}
+
+	text
+	{
+		area 824 194 72 20
+		enabled true
+		text lua "gsCombatStats_PanelSubHeal(3)"
+		text point 13
+		text align center center
+		text color 220 200 160 255
+	}
+
+
+	-- 紧凑模式开关图标（全量显示 -，紧凑显示 +）；只在三个表格视图出现
+	text
+	{
+		name "GSCS_CmpTk"
+		area 608 172 52 22
+		enabled "gsCombatStats_CompactVis()"
+		action "gsCombatStats_ToggleCompact('taken')"
+		actionAlt "gsCombatStats_ToggleCompact('taken')"
+		text lua "gsCombatStats_CompactIcon('taken')"
+		text point 16
+		text align center center
+		text color 220 200 160 255
+	}
+
+	text
+	{
+		name "GSCS_CmpHl"
+		area 844 172 52 22
+		enabled "gsCombatStats_CompactVis()"
+		action "gsCombatStats_ToggleCompact('heal')"
+		actionAlt "gsCombatStats_ToggleCompact('heal')"
+		text lua "gsCombatStats_CompactIcon('heal')"
+		text point 16
 		text align center center
 		text color 220 200 160 255
 	}
@@ -1360,7 +1450,7 @@ menu
 	-- 数字才像表格一样逐列对齐；数值超过 4 位由 gsCombatStats_Num 换成「K / M / B」。
 	text
 	{
-		area 268 212 160 28
+		area 268 218 160 28
 		enabled true
 		text lua "gsCombatStats_PanelOut(0)"
 		text point 16
@@ -1369,7 +1459,7 @@ menu
 	}
 	text
 	{
-		area 436 212 72 28
+		area 436 218 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(0, 1)"
 		text point 16
@@ -1378,7 +1468,7 @@ menu
 	}
 	text
 	{
-		area 512 212 72 28
+		area 512 218 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(0, 2)"
 		text point 16
@@ -1387,7 +1477,7 @@ menu
 	}
 	text
 	{
-		area 588 212 72 28
+		area 588 218 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(0, 3)"
 		text point 16
@@ -1396,7 +1486,7 @@ menu
 	}
 	text
 	{
-		area 672 212 72 28
+		area 672 218 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(0, 1)"
 		text point 16
@@ -1405,7 +1495,7 @@ menu
 	}
 	text
 	{
-		area 748 212 72 28
+		area 748 218 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(0, 2)"
 		text point 16
@@ -1414,7 +1504,7 @@ menu
 	}
 	text
 	{
-		area 824 212 72 28
+		area 824 218 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(0, 3)"
 		text point 16
@@ -1424,7 +1514,7 @@ menu
 
 	text
 	{
-		area 140 212 756 28
+		area 140 218 756 28
 		enabled true
 		action "gsCombatStats_Focus(0)"
 		actionAlt "gsCombatStats_Focus(0)"
@@ -1436,7 +1526,7 @@ menu
 
 	text
 	{
-		area 268 244 160 28
+		area 268 250 160 28
 		enabled true
 		text lua "gsCombatStats_PanelOut(1)"
 		text point 16
@@ -1445,7 +1535,7 @@ menu
 	}
 	text
 	{
-		area 436 244 72 28
+		area 436 250 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(1, 1)"
 		text point 16
@@ -1454,7 +1544,7 @@ menu
 	}
 	text
 	{
-		area 512 244 72 28
+		area 512 250 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(1, 2)"
 		text point 16
@@ -1463,7 +1553,7 @@ menu
 	}
 	text
 	{
-		area 588 244 72 28
+		area 588 250 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(1, 3)"
 		text point 16
@@ -1472,7 +1562,7 @@ menu
 	}
 	text
 	{
-		area 672 244 72 28
+		area 672 250 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(1, 1)"
 		text point 16
@@ -1481,7 +1571,7 @@ menu
 	}
 	text
 	{
-		area 748 244 72 28
+		area 748 250 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(1, 2)"
 		text point 16
@@ -1490,7 +1580,7 @@ menu
 	}
 	text
 	{
-		area 824 244 72 28
+		area 824 250 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(1, 3)"
 		text point 16
@@ -1500,7 +1590,7 @@ menu
 
 	text
 	{
-		area 140 244 756 28
+		area 140 250 756 28
 		enabled true
 		action "gsCombatStats_Focus(1)"
 		actionAlt "gsCombatStats_Focus(1)"
@@ -1512,7 +1602,7 @@ menu
 
 	text
 	{
-		area 268 276 160 28
+		area 268 282 160 28
 		enabled true
 		text lua "gsCombatStats_PanelOut(2)"
 		text point 16
@@ -1521,7 +1611,7 @@ menu
 	}
 	text
 	{
-		area 436 276 72 28
+		area 436 282 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(2, 1)"
 		text point 16
@@ -1530,7 +1620,7 @@ menu
 	}
 	text
 	{
-		area 512 276 72 28
+		area 512 282 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(2, 2)"
 		text point 16
@@ -1539,7 +1629,7 @@ menu
 	}
 	text
 	{
-		area 588 276 72 28
+		area 588 282 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(2, 3)"
 		text point 16
@@ -1548,7 +1638,7 @@ menu
 	}
 	text
 	{
-		area 672 276 72 28
+		area 672 282 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(2, 1)"
 		text point 16
@@ -1557,7 +1647,7 @@ menu
 	}
 	text
 	{
-		area 748 276 72 28
+		area 748 282 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(2, 2)"
 		text point 16
@@ -1566,7 +1656,7 @@ menu
 	}
 	text
 	{
-		area 824 276 72 28
+		area 824 282 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(2, 3)"
 		text point 16
@@ -1576,7 +1666,7 @@ menu
 
 	text
 	{
-		area 140 276 756 28
+		area 140 282 756 28
 		enabled true
 		action "gsCombatStats_Focus(2)"
 		actionAlt "gsCombatStats_Focus(2)"
@@ -1588,7 +1678,7 @@ menu
 
 	text
 	{
-		area 268 308 160 28
+		area 268 314 160 28
 		enabled true
 		text lua "gsCombatStats_PanelOut(3)"
 		text point 16
@@ -1597,7 +1687,7 @@ menu
 	}
 	text
 	{
-		area 436 308 72 28
+		area 436 314 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(3, 1)"
 		text point 16
@@ -1606,7 +1696,7 @@ menu
 	}
 	text
 	{
-		area 512 308 72 28
+		area 512 314 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(3, 2)"
 		text point 16
@@ -1615,7 +1705,7 @@ menu
 	}
 	text
 	{
-		area 588 308 72 28
+		area 588 314 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(3, 3)"
 		text point 16
@@ -1624,7 +1714,7 @@ menu
 	}
 	text
 	{
-		area 672 308 72 28
+		area 672 314 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(3, 1)"
 		text point 16
@@ -1633,7 +1723,7 @@ menu
 	}
 	text
 	{
-		area 748 308 72 28
+		area 748 314 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(3, 2)"
 		text point 16
@@ -1642,7 +1732,7 @@ menu
 	}
 	text
 	{
-		area 824 308 72 28
+		area 824 314 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(3, 3)"
 		text point 16
@@ -1652,7 +1742,7 @@ menu
 
 	text
 	{
-		area 140 308 756 28
+		area 140 314 756 28
 		enabled true
 		action "gsCombatStats_Focus(3)"
 		actionAlt "gsCombatStats_Focus(3)"
@@ -1664,7 +1754,7 @@ menu
 
 	text
 	{
-		area 268 340 160 28
+		area 268 346 160 28
 		enabled true
 		text lua "gsCombatStats_PanelOut(4)"
 		text point 16
@@ -1673,7 +1763,7 @@ menu
 	}
 	text
 	{
-		area 436 340 72 28
+		area 436 346 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(4, 1)"
 		text point 16
@@ -1682,7 +1772,7 @@ menu
 	}
 	text
 	{
-		area 512 340 72 28
+		area 512 346 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(4, 2)"
 		text point 16
@@ -1691,7 +1781,7 @@ menu
 	}
 	text
 	{
-		area 588 340 72 28
+		area 588 346 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(4, 3)"
 		text point 16
@@ -1700,7 +1790,7 @@ menu
 	}
 	text
 	{
-		area 672 340 72 28
+		area 672 346 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(4, 1)"
 		text point 16
@@ -1709,7 +1799,7 @@ menu
 	}
 	text
 	{
-		area 748 340 72 28
+		area 748 346 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(4, 2)"
 		text point 16
@@ -1718,7 +1808,7 @@ menu
 	}
 	text
 	{
-		area 824 340 72 28
+		area 824 346 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(4, 3)"
 		text point 16
@@ -1728,7 +1818,7 @@ menu
 
 	text
 	{
-		area 140 340 756 28
+		area 140 346 756 28
 		enabled true
 		action "gsCombatStats_Focus(4)"
 		actionAlt "gsCombatStats_Focus(4)"
@@ -1740,7 +1830,7 @@ menu
 
 	text
 	{
-		area 268 372 160 28
+		area 268 378 160 28
 		enabled true
 		text lua "gsCombatStats_PanelOut(5)"
 		text point 16
@@ -1749,7 +1839,7 @@ menu
 	}
 	text
 	{
-		area 436 372 72 28
+		area 436 378 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(5, 1)"
 		text point 16
@@ -1758,7 +1848,7 @@ menu
 	}
 	text
 	{
-		area 512 372 72 28
+		area 512 378 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(5, 2)"
 		text point 16
@@ -1767,7 +1857,7 @@ menu
 	}
 	text
 	{
-		area 588 372 72 28
+		area 588 378 72 28
 		enabled true
 		text lua "gsCombatStats_PanelTakenK(5, 3)"
 		text point 16
@@ -1776,7 +1866,7 @@ menu
 	}
 	text
 	{
-		area 672 372 72 28
+		area 672 378 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(5, 1)"
 		text point 16
@@ -1785,7 +1875,7 @@ menu
 	}
 	text
 	{
-		area 748 372 72 28
+		area 748 378 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(5, 2)"
 		text point 16
@@ -1794,7 +1884,7 @@ menu
 	}
 	text
 	{
-		area 824 372 72 28
+		area 824 378 72 28
 		enabled true
 		text lua "gsCombatStats_PanelHealK(5, 3)"
 		text point 16
@@ -1804,7 +1894,7 @@ menu
 
 	text
 	{
-		area 140 372 756 28
+		area 140 378 756 28
 		enabled true
 		action "gsCombatStats_Focus(5)"
 		actionAlt "gsCombatStats_Focus(5)"
@@ -1818,7 +1908,7 @@ menu
 
 	label
 	{
-		area 140 406 460 24
+		area 140 412 460 24
 		enabled true
 		text lua "gsCombatStats_PanelFooter()"
 		text point 14
@@ -1828,7 +1918,7 @@ menu
 
 	text
 	{
-		area 140 434 92 24
+		area 140 440 92 24
 		enabled true
 		action "gsCombatStats_SetView('acc')"
 		actionAlt "gsCombatStats_SetView('acc')"
@@ -1840,7 +1930,7 @@ menu
 
 	text
 	{
-		area 236 434 92 24
+		area 236 440 92 24
 		enabled true
 		action "gsCombatStats_SetView('cur')"
 		actionAlt "gsCombatStats_SetView('cur')"
@@ -1852,7 +1942,7 @@ menu
 
 	text
 	{
-		area 332 434 92 24
+		area 332 440 92 24
 		enabled true
 		action "gsCombatStats_SetView('last')"
 		actionAlt "gsCombatStats_SetView('last')"
@@ -1864,7 +1954,7 @@ menu
 
 	text
 	{
-		area 428 434 92 24
+		area 428 440 92 24
 		enabled true
 		action "gsCombatStats_SetView('type')"
 		actionAlt "gsCombatStats_SetView('type')"
@@ -1876,7 +1966,7 @@ menu
 
 	text
 	{
-		area 524 434 92 24
+		area 524 440 92 24
 		enabled true
 		action "gsCombatStats_SetView('graph')"
 		actionAlt "gsCombatStats_SetView('graph')"
@@ -1888,7 +1978,7 @@ menu
 
 	label
 	{
-		area 620 434 170 24
+		area 620 440 170 24
 		enabled true
 		text lua "gsCombatStats_T('menu.hotkey')"
 		text point 11
@@ -1925,7 +2015,7 @@ menu
 	text
 	{
 		name "GSCS_Help"
-		area 800 432 44 28
+		area 800 438 44 28
 		enabled true
 		action "gsCombatStats_ToggleHelp()"
 		actionAlt "gsCombatStats_ToggleHelp()"

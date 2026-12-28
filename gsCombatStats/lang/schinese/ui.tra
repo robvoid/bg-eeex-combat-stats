@@ -25,9 +25,9 @@
 // col.out
 @221 = ~输出~
 // col.taken
-@222 = ~承伤 物理/非物/召唤~
+@222 = ~承伤~
 // col.heal
-@223 = ~治疗 队/其他/被治~
+@223 = ~治疗~
 // col.prev
 @224 = ~◀ 上一人~
 // col.next
@@ -95,6 +95,25 @@
 // type.summon
 @275 = ~召唤~
 
+// col.taken.phys
+@276 = ~物理~
+// col.taken.magic
+@277 = ~非物理~
+// col.taken.summon
+@278 = ~召唤物~
+// col.taken.own
+@279 = ~人物承伤~
+// col.taken.csummon
+@280 = ~召唤承伤~
+// col.heal.party
+@281 = ~队伍~
+// col.heal.other
+@282 = ~其他~
+// col.heal.recv
+@283 = ~接受治疗~
+// col.heal.provide
+@284 = ~提供治疗~
+
 // help.title
 @300 = ~帮助~
 // help.h.views
@@ -153,3 +172,7 @@
 @326 = ~4 位以上数字用 K/M/B。~
 // help.notes.6
 @328 = ~均DPR＝个人总输出 ÷ 轮数（同标题「均」）；累计页不显示。~
+// help.notes.7
+@329 = ~紧凑模式：承伤＝人物/召唤物；治疗＝提供(队+其他)/接受。~
+// help.notes.8
+@330 = ~点分组头右侧 +/- 切换；随存档保存；明细/曲线不显示。~

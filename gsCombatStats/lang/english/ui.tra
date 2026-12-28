@@ -25,9 +25,9 @@
 // col.out
 @221 = ~Output~
 // col.taken
-@222 = ~Taken Phys/Mag/Summ~
+@222 = ~Taken~
 // col.heal
-@223 = ~Heal Party/Oth/Recv~
+@223 = ~Heal~
 // col.prev
 @224 = ~◀ Prev~
 // col.next
@@ -95,6 +95,25 @@
 // type.summon
 @275 = ~Summons~
 
+// col.taken.phys
+@276 = ~Phys~
+// col.taken.magic
+@277 = ~Magic~
+// col.taken.summon
+@278 = ~Summon~
+// col.taken.own
+@279 = ~Member~
+// col.taken.csummon
+@280 = ~Summon~
+// col.heal.party
+@281 = ~Party~
+// col.heal.other
+@282 = ~Other~
+// col.heal.recv
+@283 = ~Recv~
+// col.heal.provide
+@284 = ~Given~
+
 // help.title
 @300 = ~Help~
 // help.h.views
@@ -153,3 +172,7 @@
 @326 = ~4+ digits use K / M / B.~
 // help.notes.6
 @328 = ~Out / Avg: total ÷ rounds; not in Total.~
+// help.notes.7
+@329 = ~Compact: self/summon; given/recv.~
+// help.notes.8
+@330 = ~Click +/-; saved; off in Detail/Graph.~

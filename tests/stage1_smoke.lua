@@ -1305,9 +1305,12 @@ expect("帮助：点「数据定义」后右侧换段",
 expect("帮助：数据定义 8 行、第 9 行空",
 	gsCombatStats_HelpRow(8) ~= "" and gsCombatStats_HelpRow(9) == "")
 gsCombatStats_HelpPick("notes")
-expect("帮助：口径 6 条（第 6 条讲均DPR）",
-	gsCombatStats_HelpRow(6) ~= "" and gsCombatStats_HelpRow(7) == ""
-		and gsCombatStats_HelpRow(6):find("均DPR", 1, true) ~= nil,
+expect("帮助：口径 8 条（第 6 条均DPR、第 7/8 条紧凑开关）",
+	gsCombatStats_HelpRow(6) ~= "" and gsCombatStats_HelpRow(7) ~= ""
+		and gsCombatStats_HelpRow(8) ~= "" and gsCombatStats_HelpRow(9) == ""
+		and gsCombatStats_HelpRow(6):find("均DPR", 1, true) ~= nil
+		and gsCombatStats_HelpRow(7):find("紧凑", 1, true) ~= nil
+		and gsCombatStats_HelpRow(8):find("存档", 1, true) ~= nil,
 	tostring(gsCombatStats_HelpRow(6)))
 gsCombatStats_HelpPick("views")
 expect("帮助：子项只在帮助页可见", gsCombatStats_HelpVis() == true)
@@ -1956,6 +1959,146 @@ local function testAvgDprColumn()
 		and gsCombatStats_PanelOut(0):find(" / ", 1, true) == nil, tostring(gsCombatStats_PanelOut(0)))
 end
 testAvgDprColumn()
+
+------------------------------------------------------------
+-- 21) 两行表头 + 承伤/治疗紧凑模式（复用前两格，第三格留空）+ 存档键
+------------------------------------------------------------
+local function testCompactColumns()
+	listeners.destroyed()
+	G_ticks = 4000000
+	G_song, G_enemy, G_area = 0, 0, "AR0001"
+	G_portraits = {
+		[0] = makePortrait(0, "CHARBASE", "贾希拉", 0x11),
+		[1] = makePortrait(1, "CHARBASE", "明斯克", 0x13),
+	}
+	G_members = 2
+	GLOBALS["gsdmg_ver"] = 4
+	GLOBALS["gsdmg_ui_tkc"] = 0
+	GLOBALS["gsdmg_ui_hlc"] = 0
+	GLOBALS["gsdmg_tku11_1"] = 12
+	GLOBALS["gsdmg_tku11_2"] = 9
+	GLOBALS["gsdmg_tksu11"] = 30
+	GLOBALS["gsdmg_hlu11_1"] = 35
+	GLOBALS["gsdmg_hlu11_2"] = 10
+	GLOBALS["gsdmg_hlru11"] = 7
+	GLOBALS["gsdmg_tku13_1"] = 100
+	GLOBALS["gsdmg_tku13_2"] = 0
+	GLOBALS["gsdmg_tksu13"] = 0
+	GLOBALS["gsdmg_hlu13_1"] = 0
+	GLOBALS["gsdmg_hlu13_2"] = 0
+	GLOBALS["gsdmg_hlru13"] = 200
+	S()
+	gsCombatStats_SetView("acc")
+	local function rowOf(name)
+		for i = 0, 5 do
+			if gsCombatStats_PanelName(i) == name then return i end
+		end
+		return nil
+	end
+	local r11, r13 = rowOf("贾希拉"), rowOf("明斯克")
+	expect("紧凑：默认是全量模式", gs.compact.taken == false and gs.compact.heal == false,
+		tostring(gs.compact.taken) .. "/" .. tostring(gs.compact.heal))
+	expect("两行表头：分组标题",
+		gsCombatStats_PanelColTaken() == "承伤" and gsCombatStats_PanelColHeal() == "治疗",
+		tostring(gsCombatStats_PanelColTaken()) .. "|" .. tostring(gsCombatStats_PanelColHeal()))
+	expect("两行表头：承伤子列（物理/非物理/召唤物）",
+		gsCombatStats_PanelSubTaken(1) == "物理"
+			and gsCombatStats_PanelSubTaken(2) == "非物理"
+			and gsCombatStats_PanelSubTaken(3) == "召唤物",
+		tostring(gsCombatStats_PanelSubTaken(1)) .. "/" .. tostring(gsCombatStats_PanelSubTaken(2))
+			.. "/" .. tostring(gsCombatStats_PanelSubTaken(3)))
+	expect("两行表头：治疗子列（队伍/其他/接受治疗）",
+		gsCombatStats_PanelSubHeal(1) == "队伍"
+			and gsCombatStats_PanelSubHeal(2) == "其他"
+			and gsCombatStats_PanelSubHeal(3) == "接受治疗",
+		tostring(gsCombatStats_PanelSubHeal(1)) .. "/" .. tostring(gsCombatStats_PanelSubHeal(2))
+			.. "/" .. tostring(gsCombatStats_PanelSubHeal(3)))
+	expect("两行表头：全量图标 -",
+		gsCombatStats_CompactVis() == true
+			and gsCombatStats_CompactIcon("taken") == "-"
+			and gsCombatStats_CompactIcon("heal") == "-",
+		tostring(gsCombatStats_CompactIcon("taken")) .. "/" .. tostring(gsCombatStats_CompactIcon("heal")))
+	expect("全量：u11 承伤三格", r11 and gsCombatStats_PanelTaken(r11) == "12 / 9 / 30",
+		tostring(r11) .. "|" .. tostring(r11 and gsCombatStats_PanelTaken(r11)))
+	expect("全量：u11 治疗三格", r11 and gsCombatStats_PanelHeal(r11) == "35 / 10 / 7",
+		tostring(r11) .. "|" .. tostring(r11 and gsCombatStats_PanelHeal(r11)))
+	expect("全量：三格函数", r11 and gsCombatStats_PanelTakenK(r11, 3) == "30"
+		and gsCombatStats_PanelHealK(r11, 3) == "7")
+
+	gsCombatStats_ToggleCompact("taken")
+	expect("紧凑：切承伤后状态/图标",
+		gs.compact.taken == true and gs.compact.heal == false
+			and gsCombatStats_CompactIcon("taken") == "+"
+			and gsCombatStats_CompactIcon("heal") == "-")
+	expect("紧凑：承伤子列变人物/召唤，第三格空",
+		gsCombatStats_PanelSubTaken(1) == "人物承伤"
+			and gsCombatStats_PanelSubTaken(2) == "召唤承伤"
+			and gsCombatStats_PanelSubTaken(3) == "")
+	expect("紧凑：治疗子列仍全量", gsCombatStats_PanelSubHeal(3) == "接受治疗")
+	expect("紧凑：u11 承伤 = 人物21 / 召唤30",
+		r11 and gsCombatStats_PanelTaken(r11) == "21 / 30"
+			and gsCombatStats_PanelTakenK(r11, 3) == "",
+		tostring(r11 and gsCombatStats_PanelTaken(r11)))
+	expect("紧凑：u13 承伤 = 100 / 0", r13 and gsCombatStats_PanelTaken(r13) == "100 / 0",
+		tostring(r13 and gsCombatStats_PanelTaken(r13)))
+	expect("紧凑：u11 治疗不受影响", r11 and gsCombatStats_PanelHeal(r11) == "35 / 10 / 7")
+	gsCombatStats_SetView("cur")
+	expect("紧凑：切到本场保持", gsCombatStats_PanelSubTaken(1) == "人物承伤"
+		and gsCombatStats_CompactIcon("taken") == "+" and gsCombatStats_CompactVis() == true)
+	gsCombatStats_SetView("last")
+	expect("紧凑：切到上一场保持", gsCombatStats_PanelSubTaken(1) == "人物承伤")
+	gsCombatStats_SetView("type")
+	expect("紧凑：明细页隐藏开关/子列", gsCombatStats_CompactVis() == false
+		and gsCombatStats_PanelSubTaken(1) == "" and gsCombatStats_PanelSubHeal(1) == "")
+	gsCombatStats_ToggleCompact("taken")
+	expect("紧凑：隐藏时切换无效", gs.compact.taken == true)
+	gsCombatStats_SetView("graph")
+	expect("紧凑：曲线页隐藏开关", gsCombatStats_CompactVis() == false
+		and gsCombatStats_PanelSubTaken(1) == "")
+	gsCombatStats_SetView("acc")
+
+	gsCombatStats_ToggleCompact("heal")
+	expect("紧凑：切治疗后状态/图标", gs.compact.heal == true
+		and gsCombatStats_CompactIcon("heal") == "+")
+	expect("紧凑：治疗子列变提供/接受",
+		gsCombatStats_PanelSubHeal(1) == "提供治疗"
+			and gsCombatStats_PanelSubHeal(2) == "接受治疗"
+			and gsCombatStats_PanelSubHeal(3) == "")
+	expect("紧凑：u11 治疗 = 提供45 / 接受7",
+		r11 and gsCombatStats_PanelHeal(r11) == "45 / 7"
+			and gsCombatStats_PanelHealK(r11, 3) == "",
+		tostring(r11 and gsCombatStats_PanelHeal(r11)))
+	expect("紧凑：u13 治疗 = 提供0 / 接受200",
+		r13 and gsCombatStats_PanelHeal(r13) == "0 / 200",
+		tostring(r13 and gsCombatStats_PanelHeal(r13)))
+
+	-- 落盘：跟随现有 flushAcc（不立即写）——打一次伤害触发 flush，两个键应写 1
+	local heroA = makeSprite(0, 100, "CHARBASE", 0x11)
+	G_objects[heroA.m_id] = heroA
+	local e = makeSprite(-1, 2000, "enemy")
+	hit(makeEffect({ flags = 8 * 65536, amt = 1 }), heroA, e, 99)
+	expect("紧凑：flushAcc 落盘两个开关（1）",
+		GLOBALS["gsdmg_ui_tkc"] == 1 and GLOBALS["gsdmg_ui_hlc"] == 1,
+		tostring(GLOBALS["gsdmg_ui_tkc"]) .. "/" .. tostring(GLOBALS["gsdmg_ui_hlc"]))
+
+	-- 读档：销毁后从 GAM 读回紧凑开关
+	listeners.destroyed()
+	S()
+	gsCombatStats_SetView("acc")
+	expect("紧凑：读档恢复两个开关", gs.compact.taken == true and gs.compact.heal == true,
+		tostring(gs.compact.taken) .. "/" .. tostring(gs.compact.heal))
+	gsCombatStats_ToggleCompact("taken")
+	gsCombatStats_ToggleCompact("heal")
+	G_ticks = G_ticks + 6000
+	local heroA2 = makeSprite(0, 100, "CHARBASE", 0x11)
+	G_objects[heroA2.m_id] = heroA2
+	local e2 = makeSprite(-1, 2000, "enemy")
+	hit(makeEffect({ flags = 8 * 65536, amt = 1 }), heroA2, e2, 98)
+	expect("紧凑：关掉后 flushAcc 写回 0",
+		GLOBALS["gsdmg_ui_tkc"] == 0 and GLOBALS["gsdmg_ui_hlc"] == 0,
+		tostring(GLOBALS["gsdmg_ui_tkc"]) .. "/" .. tostring(GLOBALS["gsdmg_ui_hlc"]))
+end
+testCompactColumns()
 
 ------------------------------------------------------------
 -- 结果

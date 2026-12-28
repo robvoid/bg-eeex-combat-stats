@@ -10,7 +10,7 @@ An EEex plugin for Baldur's Gate II: Enhanced Edition / EET; two components, ins
   damage from overpowered mods back to sane numbers, with a whitelist so scripted kills and special
   abilities pass through untouched.
 
-> Version **0.91.0** ｜ requires **BG2EE 2.6.6 / 2.7.3 or EET** + **EEex** (verified against v1.3.1; must launch via `InfinityLoader.exe`)
+> Version **0.91.1** ｜ requires **BG2EE 2.6.6 / 2.7.3 or EET** + **EEex** (verified against v1.3.1; must launch via `InfinityLoader.exe`)
 
 ---
 
@@ -48,7 +48,11 @@ events; loading a save or returning to the main menu clears the in-memory export
 <img src="docs/main_panel.png" alt="Stats panel, Total view">
 
 One row per member: **Output** (the member plus their summons; negative values subtract), **Taken**
-(Phys / Mag / Summ), **Heal** (Party / Oth / Recv). Five buttons at the bottom switch views; `?` opens help:
+(Phys / Magic / Summon), **Heal** (Party / Other / Recv). Taken and Heal have a **two-row header**
+(group on top, aligned sub-columns below); the `-` / `+` icon at the right of each group switches it to
+**compact mode** (Taken: Member / Summon; Heal: Given / Recv, third column blank). The choice persists
+across views and is saved in the save; Detail / Graph hide the switches. Five buttons at the bottom
+switch views; `?` opens help:
 
 | View | What you see |
 |---|---|

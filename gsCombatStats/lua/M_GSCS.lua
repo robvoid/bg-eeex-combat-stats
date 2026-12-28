@@ -17,7 +17,7 @@ if EEex_Active == false then return end
 gsCombatStats = gsCombatStats or {}
 local gscs = gsCombatStats
 
-gscs.VERSION = "0.91.0"
+gscs.VERSION = "0.91.1"
 
 ------------------------------------------------------------
 -- 多语言取词
@@ -409,6 +409,8 @@ local function resetMemory()
 	MX.hit.open = {}
 	dirtyTags = {}
 	sumDirty = false
+	gscs.compact = { taken = false, heal = false }
+	gscs.uiDirty = false
 	gscs.sent, gscs.sentSum, gscs.sentTeam = {}, {}, {}   -- 差量基线随会话丢；tpsPersist 保留
 	meta.loaded = false
 	meta.seen = false
@@ -556,6 +558,8 @@ local function loadAcc()
 	if ver == nil then
 		-- 没有可读的 GAM（主菜单 / 会话未就绪）：保持未加载，等第一次进游戏再读
 		meta.loaded = false
+		gscs.compact.taken, gscs.compact.heal = false, false
+		gscs.uiDirty = false
 		return
 	end
 	if ver ~= SCHEMA then
@@ -565,6 +569,9 @@ local function loadAcc()
 		if not ver or ver < 3 then
 			meta.loaded = true
 			safeSetInt("gsdmg_ver", SCHEMA)
+			gscs.compact.taken = (safeGetInt("gsdmg_ui_tkc") == 1)
+			gscs.compact.heal = (safeGetInt("gsdmg_ui_hlc") == 1)
+			gscs.uiDirty = false
 			note(string.format("[gscs] 会话数据：schema=%s，本档没有历史，累计从 0 起算",
 				tostring(ver)))
 			return
@@ -582,6 +589,9 @@ local function loadAcc()
 	meta.loaded = true
 	dirtyTags = {}
 	sumDirty = false
+	gscs.compact.taken = (safeGetInt("gsdmg_ui_tkc") == 1)
+	gscs.compact.heal = (safeGetInt("gsdmg_ui_hlc") == 1)
+	gscs.uiDirty = false
 	if ver ~= SCHEMA then safeSetInt("gsdmg_ver", SCHEMA) end
 	note(string.format("[gscs] 会话数据：schema=%d，历史累计已从 GAM 读回（全队最高 DPR=%d）",
 		SCHEMA, peakTeam))
@@ -680,6 +690,11 @@ local function flushAcc()
 		gsCombatStats_PutChanged(gscs.sentTeam, "mg", "gsdmg_mg", MX.team.g)
 		gsCombatStats_PutChanged(gscs.sentTeam, "gt", "gsdmg_gt", MX.team.gt)
 		MX.dirty = false
+	end
+	if gscs.uiDirty then
+		gsCombatStats_PutChanged(gscs.sentTeam, "tkc", "gsdmg_ui_tkc", gscs.compact.taken and 1 or 0)
+		gsCombatStats_PutChanged(gscs.sentTeam, "hlc", "gsdmg_ui_hlc", gscs.compact.heal and 1 or 0)
+		gscs.uiDirty = false
 	end
 	gsCombatStats_PutChanged(gscs.sentTeam, "ver", "gsdmg_ver", SCHEMA)
 	meta.lastFlush = meta.lastTick
@@ -2457,6 +2472,8 @@ gscs.view = "acc"
 gscs.typeBase = "cur"    -- type 视图看哪份数据（acc / cur / last）
 gscs.focus = nil         -- type 视图聚焦的 tag
 gscs.sortKey = "out"     -- out / taken / heal / name
+gscs.compact = { taken = false, heal = false }   -- 承伤/治疗紧凑模式（随存档保存）
+gscs.uiDirty = false
 gscs.panelOpen = false
 local PTIME = { panel = 0, order = 0, type = 0 }
 local typeList = {}
@@ -3114,6 +3131,56 @@ function gsCombatStats_PanelColHeal()
 	return gsCombatStats_T("col.heal")
 end
 
+-- 表格视图（累计 / 本场 / 上一场）才有承伤/治疗列；明细/曲线/帮助里隐藏开关
+function gsCombatStats_CompactVis()
+	local v = gscs.view
+	return v == "acc" or v == "cur" or v == "last"
+end
+
+-- 全量模式显示「-」（点击收起），紧凑模式显示「+」（点击展开）
+function gsCombatStats_CompactIcon(kind)
+	local compact
+	if kind == "heal" then compact = gscs.compact.heal else compact = gscs.compact.taken end
+	return compact and "+" or "-"
+end
+
+function gsCombatStats_ToggleCompact(kind)
+	if not gsCombatStats_CompactVis() then return "" end
+	if kind == "taken" or kind == "heal" then
+		gscs.compact[kind] = not gscs.compact[kind]
+		gscs.uiDirty = true
+	end
+	return ""
+end
+
+-- 第二行子列标题：全量 3 列（物理/非物理/召唤物 或 队伍/其他/接受治疗）；
+-- 紧凑 2 列（人物承伤/召唤承伤 或 提供治疗/接受治疗），第 3 列留空。
+function gsCombatStats_PanelSubTaken(k)
+	if not gsCombatStats_CompactVis() then return "" end
+	if gscs.compact.taken then
+		if k == 1 then return gsCombatStats_T("col.taken.own") end
+		if k == 2 then return gsCombatStats_T("col.taken.csummon") end
+		return ""
+	end
+	if k == 1 then return gsCombatStats_T("col.taken.phys") end
+	if k == 2 then return gsCombatStats_T("col.taken.magic") end
+	if k == 3 then return gsCombatStats_T("col.taken.summon") end
+	return ""
+end
+
+function gsCombatStats_PanelSubHeal(k)
+	if not gsCombatStats_CompactVis() then return "" end
+	if gscs.compact.heal then
+		if k == 1 then return gsCombatStats_T("col.heal.provide") end
+		if k == 2 then return gsCombatStats_T("col.heal.recv") end
+		return ""
+	end
+	if k == 1 then return gsCombatStats_T("col.heal.party") end
+	if k == 2 then return gsCombatStats_T("col.heal.other") end
+	if k == 3 then return gsCombatStats_T("col.heal.recv") end
+	return ""
+end
+
 function gsCombatStats_PanelName(i)
 	if gscs.view == "graph" or gscs.view == "help" then return "" end
 	if gscs.view == "type" then
@@ -3174,13 +3241,22 @@ function gsCombatStats_PanelOut(i)
 	return gsCombatStats_Num(total)
 end
 
--- 承伤 / 治疗各拆成三格（物理·非物·召唤 / 队·其他·被治），
--- .menu 里是三个固定右对齐的格子，数字才能像表格一样对齐
+-- 承伤 / 治疗各拆成三格（物理·非物理·召唤物 / 队伍·其他·接受治疗）；
+-- 紧凑模式复用前两格（人物承伤·召唤承伤 / 提供治疗·接受治疗），第三格留空。
+-- .menu 里是三个固定右对齐的格子，数字才能像表格一样对齐。
 function gsCombatStats_PanelTakenK(i, k)
 	if gscs.view == "type" or gscs.view == "graph" or gscs.view == "help" then return "" end
 	local info = panelInfo(i)
 	if not info then return "" end
 	local _, taken, takenSummon = viewSet()
+	if gscs.compact.taken then
+		if k == 1 then
+			local t = taken[info.tag]
+			return gsCombatStats_Num(((t and t[1]) or 0) + ((t and t[2]) or 0))
+		end
+		if k == 2 then return gsCombatStats_Num(takenSummon[info.tag] or 0) end
+		return ""
+	end
 	if k == 3 then return gsCombatStats_Num(takenSummon[info.tag] or 0) end
 	local t = taken[info.tag]
 	return gsCombatStats_Num((t and t[k]) or 0)
@@ -3191,6 +3267,14 @@ function gsCombatStats_PanelHealK(i, k)
 	local info = panelInfo(i)
 	if not info then return "" end
 	local _, _, _, heal, recv = viewSet()
+	if gscs.compact.heal then
+		if k == 1 then
+			local h = heal[info.tag]
+			return gsCombatStats_Num(((h and h[1]) or 0) + ((h and h[2]) or 0))
+		end
+		if k == 2 then return gsCombatStats_Num(recv[info.tag] or 0) end
+		return ""
+	end
 	if k == 3 then return gsCombatStats_Num(recv[info.tag] or 0) end
 	local h = heal[info.tag]
 	return gsCombatStats_Num((h and h[k]) or 0)
@@ -3199,6 +3283,9 @@ end
 function gsCombatStats_PanelTaken(i)
 	if gscs.view == "type" or gscs.view == "graph" or gscs.view == "help" then return "" end
 	if not panelInfo(i) then return "" end
+	if gscs.compact.taken then
+		return gsCombatStats_PanelTakenK(i, 1) .. " / " .. gsCombatStats_PanelTakenK(i, 2)
+	end
 	return gsCombatStats_PanelTakenK(i, 1) .. " / " .. gsCombatStats_PanelTakenK(i, 2)
 		.. " / " .. gsCombatStats_PanelTakenK(i, 3)
 end
@@ -3206,6 +3293,9 @@ end
 function gsCombatStats_PanelHeal(i)
 	if gscs.view == "type" or gscs.view == "graph" or gscs.view == "help" then return "" end
 	if not panelInfo(i) then return "" end
+	if gscs.compact.heal then
+		return gsCombatStats_PanelHealK(i, 1) .. " / " .. gsCombatStats_PanelHealK(i, 2)
+	end
 	return gsCombatStats_PanelHealK(i, 1) .. " / " .. gsCombatStats_PanelHealK(i, 2)
 		.. " / " .. gsCombatStats_PanelHealK(i, 3)
 end
@@ -3334,7 +3424,7 @@ local HELP_DEF_KEYS = {
 }
 local HELP_NOTE_KEYS = {
 	"help.notes.1", "help.notes.2", "help.notes.3", "help.notes.4", "help.notes.5",
-	"help.notes.6",
+	"help.notes.6", "help.notes.7", "help.notes.8",
 }
 local HELP_LINES = {
 	views = HELP_VIEW_KEYS,

@@ -926,9 +926,9 @@ DPS = `总伤害 / max(1, (结束tick - 开始tick)/TICKS_PER_SEC)`；**0.11.2 �
 | `.menu` | `gsCombatStats/menu/gscsui.menu`，menu name `GSCS_Menu`；安装只做 `COPY ~override` |
 | 注册 | 运行期在 `EEex_Menu_AddAfterMainFileLoadedListener` 回调里 `EEex_Menu_LoadFile("gscsui")`；**`.menu` 放进 override 不会自动加载**，`M_*.lua` 顶层也不能调引擎函数 |
 | 打开 | `Infinity_PushMenu("GSCS_Menu")`（参数是 .menu 里的 `name`，不是文件名）；关闭用 `Infinity_PopMenu`，右上角按钮 |
-| 布局 | 840×360（`120 130` 起）：队员 ｜ 输出（本场/上一场显示 `总输出 / 均DPR`，列宽 160；累计只显示总输出）｜ 承伤 `物理 / 非物 / 召唤` ｜ 治疗 `队 / 其他 / 被治`；底部显示队伍/召唤物输出合计 |
+| 布局 | 840×366（`120 130` 起）：队员 ｜ 输出（本场/上一场显示 `总输出 / 均DPR`，列宽 160；累计只显示总输出）｜ 两行表头：承伤（组标题 + `物理 / 非物理 / 召唤物`）/ 治疗（组标题 + `队伍 / 其他 / 接受治疗`），组标题右侧 `-`/`+` 切换紧凑模式（承伤 `人物承伤 / 召唤承伤`、治疗 `提供治疗 / 接受治疗`，第三列留空）；底部显示队伍/召唤物输出合计 |
 | 数据 | `gsCombatStats_PanelName/Out/TakenK/HealK(i)` 由 `text lua` 逐帧求值；空位返回空串（不用 `enabled lua`，避开未验证语法） |
-| 频率 | **渲染路径零引擎调用（0.90.5）**：`.menu` 元素每帧被拉，读档窗口里也照样拉，所以 `Panel*` / `Spark*` 只读内存。队伍扫描与 GAM 补读只在事件路径和按 F8（`PanelOpen`）里做；队员名在 `refreshTeam()` 时缓存（`slotInfo[i].name`）；排序 / 类型下钻在 1 秒节流内只做纯 Lua 重排（`gsCombatStats_UiMs()` = `os.clock` 毫秒）；曲线字符串 0.5 秒重建、数据一变由 `gsCombatStats_SparkInvalidate()` 立即作废。整页 195 个元素（`check_gscs_menu.py` 统计），其中 186 个走 `text lua` 逐帧求值，远低于卡顿阈值。桩测第 17 节把三类引擎读数换成「一调就报错」来锁这条规则 |
+| 频率 | **渲染路径零引擎调用（0.90.5）**：`.menu` 元素每帧被拉，读档窗口里也照样拉，所以 `Panel*` / `Spark*` 只读内存。队伍扫描与 GAM 补读只在事件路径和按 F8（`PanelOpen`）里做；队员名在 `refreshTeam()` 时缓存（`slotInfo[i].name`）；排序 / 类型下钻在 1 秒节流内只做纯 Lua 重排（`gsCombatStats_UiMs()` = `os.clock` 毫秒）；曲线字符串 0.5 秒重建、数据一变由 `gsCombatStats_SparkInvalidate()` 立即作废。整页 204 个元素（`check_gscs_menu.py` 统计），其中 195 个走 `text lua` 逐帧求值，远低于卡顿阈值。桩测第 17 节把三类引擎读数换成「一调就报错」来锁这条规则 |
 | 状态判断 | `Infinity_IsMenuOnStack` 优先，本地 `gscs.panelOpen` 只做回退 |
 | 排序 | 点列头循环（输出 → 承伤 → 治疗 → 名字）；`order[i]` 只改显示顺序，记账仍按 tag；名字升序，其余降序。「输出」口径 = 本人 + 记在他名下的召唤物（显示层合并，存储仍分 `gsdmg_sm_*`） |
 | 类型下钻 | 点队员名 → 类型视图：Top 6 类型 + footer「其余 N 类合计」；数据源是 `acc/cur/last`（`gscs.typeBase`，0.18.3 起累计不再被回落到 cur/last）。每行是**本人**按类型记的数，另加一个伪类型 **`召唤`（`IDX_SUMMON=16`）**把记在该队员名下的召唤物整体算一类，不摊进它自己打出的类型 |
