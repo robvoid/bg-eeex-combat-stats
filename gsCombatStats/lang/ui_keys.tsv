@@ -18,8 +18,8 @@
 221	col.out	-	80	15
 222	col.taken	-	216	15
 223	col.heal	-	216	15
-224	col.prev	-	216	13
-225	col.next	-	216	13
+224	col.prev	-	86	14
+225	col.next	-	86	14
 226	col.value	-	80	15
 227	col.type	-	112	15
 228	col.out_avg	-	152	15

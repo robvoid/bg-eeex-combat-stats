@@ -59,12 +59,12 @@ switch views; `?` opens help:
 | Total | history for this save, kept across fights and sessions. Title shows the party's best-ever DPR and best hit |
 | Current | the fight in progress; title shows duration, DPR peak / average, best hit |
 | Prev | the last finished fight (memory only — gone when you quit) |
-| Detail | one member's top 6 damage types plus "rest"; `◀` / `▶` switch members |
+| Detail | one member's top 12 damage types (two columns of 6) plus "rest"; bottom `◀` / `▶` switch members |
 | Graph | all six members in one chart, each column = the last 6-second round, shared scale |
 
 Controls: click a column header to sort (Output → Taken → Heal → name, cycling); click a member row to
-open Detail; `◀ ▶` switch members there; click a legend entry in Graph to show only that member (click
-again to undo).
+open Detail; bottom `◀ ▶` switch members there; click a legend entry in Graph to show only that member
+(click again to undo).
 
 In Current / Prev, each member's **Out** column shows `total / avg DPR` (e.g. `8.03K / 455`; avg DPR =
 the member's total ÷ rounds, summons included). Total shows plain output (no average), Detail shows the

@@ -2734,7 +2734,7 @@ local function focusInfo()
 	return first
 end
 
--- type 视图：Top 6 类型（按数值降序），其余合计放 footer
+-- type 视图：左右两列各 6 行（Top 12 类型，按数值降序），第 13 类起合计放 footer
 -- 范围到 IDX_SUMMON：召唤物整体是一类「召唤」，与穿刺/挥砍等同级
 local function rebuildTypes()
 	typeList = {}
@@ -2747,7 +2747,7 @@ local function rebuildTypes()
 		if vals[t] ~= 0 then typeList[#typeList + 1] = t end
 	end
 	table.sort(typeList, function(a, b) return vals[a] > vals[b] end)
-	for i = 7, #typeList do
+	for i = 13, #typeList do
 		typeRest = typeRest + vals[typeList[i]]
 		typeRestCount = typeRestCount + 1
 	end
@@ -3119,16 +3119,28 @@ function gsCombatStats_PanelColOut()
 end
 
 function gsCombatStats_PanelColTaken()
-	if gscs.view == "graph" or gscs.view == "help" then return "" end
-	-- 类型视图里这两列本来是空的，改成换人按钮
-	if gscs.view == "type" then return gsCombatStats_T("col.prev") end
+	if gscs.view == "graph" or gscs.view == "help" or gscs.view == "type" then return "" end
 	return gsCombatStats_T("col.taken")
 end
 
 function gsCombatStats_PanelColHeal()
-	if gscs.view == "graph" or gscs.view == "help" then return "" end
-	if gscs.view == "type" then return gsCombatStats_T("col.next") end
+	if gscs.view == "graph" or gscs.view == "help" or gscs.view == "type" then return "" end
 	return gsCombatStats_T("col.heal")
+end
+
+-- 明细页左右两列互斥的旧/新元素靠 enabled 切换（旧表头/旧输出格只在非明细存在）
+function gsCombatStats_TypeVis()
+	return gscs.view == "type"
+end
+
+function gsCombatStats_NotTypeVis()
+	return gscs.view ~= "type"
+end
+
+-- 明细页左右两列各四个表头：k=0 类型 / k=1 数值
+function gsCombatStats_TypeHead(k)
+	if gscs.view ~= "type" then return "" end
+	return gsCombatStats_T((k == 1) and "col.value" or "col.type")
 end
 
 -- 表格视图（累计 / 本场 / 上一场）才有承伤/治疗列；明细/曲线/帮助里隐藏开关
@@ -3216,6 +3228,21 @@ function gsCombatStats_Num(v)
 	end
 	if x < 0 and s ~= "0" then s = "-" .. s end
 	return s
+end
+
+-- 明细右列（第 7–12 类）；左列的名字/数值继续走 PanelName / PanelOut
+function gsCombatStats_PanelTypeNameR(i)
+	if gscs.view ~= "type" then return "" end
+	local t = typeList[i + 7]
+	return t and typeName(t) or ""
+end
+
+function gsCombatStats_PanelTypeValR(i)
+	if gscs.view ~= "type" then return "" end
+	local t = typeList[i + 7]
+	local info = focusInfo()
+	if not t or not info then return "" end
+	return gsCombatStats_Num(OUT.of(info.tag, t))
 end
 
 function gsCombatStats_PanelOut(i)
@@ -3321,7 +3348,7 @@ function gsCombatStats_PanelTitle()
 	if view == "type" then
 		local info = focusInfo()
 		if not info then return label end
-		-- 带上「第几人 / 共几人」，配合列头的 ◀ ▶ 换人
+		-- 带上「第几人 / 共几人」，配合底部的 ◀ ▶ 换人
 		local n, pos = 0, 0
 		for i = 0, SLOT_COUNT - 1 do
 			local it = panelInfo(i)
@@ -3531,7 +3558,7 @@ end
 -- 点列头循环：输出 → 承伤 → 治疗 → 名字 → 输出
 -- 帮助页里列头是空串，但仍占着 area（在帮助文本之上），点上去要当没点
 function gsCombatStats_SetSort(key)
-	if gscs.view == "help" then return "" end
+	if gscs.view == "type" or gscs.view == "help" then return "" end
 	if SORT_SET[key] then
 		gscs.sortKey = key
 		rebuildOrder()
@@ -3580,13 +3607,18 @@ local function cycleFocus(step)
 	return ""
 end
 
--- 列头点击：类型视图里承伤/治疗两个列头变成「上一人 / 下一人」，其它视图仍是排序
+-- 明细页底部换人按钮
+function gsCombatStats_TypePrev()
+	return cycleFocus(-1)
+end
+
+function gsCombatStats_TypeNext()
+	return cycleFocus(1)
+end
+
+-- 列头点击：明细页的旧列头已隐藏，只保留表格视图排序
 function gsCombatStats_HeaderClick(key)
-	if gscs.view == "type" then
-		if key == "taken" then return cycleFocus(-1) end
-		if key == "heal" then return cycleFocus(1) end
-		return ""
-	end
+	if gscs.view == "type" then return "" end
 	return gsCombatStats_SetSort(key)
 end
 

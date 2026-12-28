@@ -175,7 +175,7 @@ menu
 	text
 	{
 		area 140 172 120 22
-		enabled true
+		enabled "gsCombatStats_NotTypeVis()"
 		action "gsCombatStats_SetSort('name')"
 		actionAlt "gsCombatStats_SetSort('name')"
 		text lua "gsCombatStats_PanelColMember()"
@@ -187,7 +187,7 @@ menu
 	text
 	{
 		area 268 172 160 22
-		enabled true
+		enabled "gsCombatStats_NotTypeVis()"
 		action "gsCombatStats_SetSort('out')"
 		actionAlt "gsCombatStats_SetSort('out')"
 		text lua "gsCombatStats_PanelColOut()"
@@ -199,7 +199,7 @@ menu
 	text
 	{
 		area 436 172 224 22
-		enabled true
+		enabled "gsCombatStats_NotTypeVis()"
 		action "gsCombatStats_HeaderClick('taken')"
 		actionAlt "gsCombatStats_HeaderClick('taken')"
 		text lua "gsCombatStats_PanelColTaken()"
@@ -211,12 +211,54 @@ menu
 	text
 	{
 		area 672 172 224 22
-		enabled true
+		enabled "gsCombatStats_NotTypeVis()"
 		action "gsCombatStats_HeaderClick('heal')"
 		actionAlt "gsCombatStats_HeaderClick('heal')"
 		text lua "gsCombatStats_PanelColHeal()"
 		text point 15
 		text align center center
+		text color 220 200 160 255
+	}
+
+	--------------- 明细页表头：左右两列各 6 行（只在明细视图存在）---------------
+
+	text
+	{
+		area 140 172 184 22
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_TypeHead(0)"
+		text point 15
+		text align left center
+		text color 220 200 160 255
+	}
+
+	text
+	{
+		area 336 172 160 22
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_TypeHead(1)"
+		text point 15
+		text align right center
+		text color 220 200 160 255
+	}
+
+	text
+	{
+		area 540 172 184 22
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_TypeHead(0)"
+		text point 15
+		text align left center
+		text color 220 200 160 255
+	}
+
+	text
+	{
+		area 736 172 160 22
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_TypeHead(1)"
+		text point 15
+		text align right center
 		text color 220 200 160 255
 	}
 
@@ -1451,7 +1493,7 @@ menu
 	text
 	{
 		area 268 218 160 28
-		enabled true
+		enabled "gsCombatStats_NotTypeVis()"
 		text lua "gsCombatStats_PanelOut(0)"
 		text point 16
 		text align right center
@@ -1527,7 +1569,7 @@ menu
 	text
 	{
 		area 268 250 160 28
-		enabled true
+		enabled "gsCombatStats_NotTypeVis()"
 		text lua "gsCombatStats_PanelOut(1)"
 		text point 16
 		text align right center
@@ -1603,7 +1645,7 @@ menu
 	text
 	{
 		area 268 282 160 28
-		enabled true
+		enabled "gsCombatStats_NotTypeVis()"
 		text lua "gsCombatStats_PanelOut(2)"
 		text point 16
 		text align right center
@@ -1679,7 +1721,7 @@ menu
 	text
 	{
 		area 268 314 160 28
-		enabled true
+		enabled "gsCombatStats_NotTypeVis()"
 		text lua "gsCombatStats_PanelOut(3)"
 		text point 16
 		text align right center
@@ -1755,7 +1797,7 @@ menu
 	text
 	{
 		area 268 346 160 28
-		enabled true
+		enabled "gsCombatStats_NotTypeVis()"
 		text lua "gsCombatStats_PanelOut(4)"
 		text point 16
 		text align right center
@@ -1831,7 +1873,7 @@ menu
 	text
 	{
 		area 268 378 160 28
-		enabled true
+		enabled "gsCombatStats_NotTypeVis()"
 		text lua "gsCombatStats_PanelOut(5)"
 		text point 16
 		text align right center
@@ -1901,6 +1943,178 @@ menu
 		text lua "gsCombatStats_PanelName(5)"
 		text point 16
 		text align left center
+		text color 255 255 255 255
+	}
+
+	--------------- 明细页左右两列数据（只在明细视图存在）---------------
+	-- 左列名字复用上面的 PanelName 行，右列名字/数值和左列数值用独立格子；
+	-- 声明在队员行之后，明细页它们压在整行热区上面，其它视图整块不画也不吃点击。
+
+	text
+	{
+		area 336 218 160 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelOut(0)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 540 218 184 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelTypeNameR(0)"
+		text point 16
+		text align left center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 736 218 160 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelTypeValR(0)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+
+	text
+	{
+		area 336 250 160 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelOut(1)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 540 250 184 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelTypeNameR(1)"
+		text point 16
+		text align left center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 736 250 160 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelTypeValR(1)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+
+	text
+	{
+		area 336 282 160 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelOut(2)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 540 282 184 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelTypeNameR(2)"
+		text point 16
+		text align left center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 736 282 160 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelTypeValR(2)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+
+	text
+	{
+		area 336 314 160 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelOut(3)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 540 314 184 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelTypeNameR(3)"
+		text point 16
+		text align left center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 736 314 160 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelTypeValR(3)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+
+	text
+	{
+		area 336 346 160 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelOut(4)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 540 346 184 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelTypeNameR(4)"
+		text point 16
+		text align left center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 736 346 160 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelTypeValR(4)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+
+	text
+	{
+		area 336 378 160 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelOut(5)"
+		text point 16
+		text align right center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 540 378 184 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelTypeNameR(5)"
+		text point 16
+		text align left center
+		text color 255 255 255 255
+	}
+	text
+	{
+		area 736 378 160 28
+		enabled "gsCombatStats_TypeVis()"
+		text lua "gsCombatStats_PanelTypeValR(5)"
+		text point 16
+		text align right center
 		text color 255 255 255 255
 	}
 
@@ -2186,5 +2400,30 @@ menu
 		area  740 410 116 22
 		action "gsCombatStats_SparkSolo(5)"
 		actionAlt "gsCombatStats_SparkSolo(5)"
+	}
+
+	-- 明细页换人按钮：声明在最后，盖住 footer 的图例热区；其它视图整块不画
+	text
+	{
+		area 604 412 94 24
+		enabled "gsCombatStats_TypeVis()"
+		action "gsCombatStats_TypePrev()"
+		actionAlt "gsCombatStats_TypePrev()"
+		text lua "gsCombatStats_T('col.prev')"
+		text point 14
+		text align right center
+		text color 220 200 160 255
+	}
+
+	text
+	{
+		area 704 412 94 24
+		enabled "gsCombatStats_TypeVis()"
+		action "gsCombatStats_TypeNext()"
+		actionAlt "gsCombatStats_TypeNext()"
+		text lua "gsCombatStats_T('col.next')"
+		text point 14
+		text align left center
+		text color 220 200 160 255
 	}
 }

@@ -31,7 +31,7 @@ One row per member: [b]Output[/b] (the member plus their summons; negative value
 [*][b]Total[/b] - history for this save, kept across fights and sessions. The title shows the party's best-ever DPR and best hit.
 [*][b]Current[/b] - the fight in progress; title shows duration, DPR peak / average and best hit.
 [*][b]Prev[/b] - the last finished fight (memory only; gone when you quit).
-[*][b]Detail[/b] - one member's top 6 damage types plus "rest"; the arrow buttons switch members.
+[*][b]Detail[/b] - one member's top 12 damage types (two columns of 6) plus "rest"; the bottom arrow buttons switch members.
 [*][b]Graph[/b] - all six members in one chart, each column = the last 6-second round, shared scale.
 [/list]
 

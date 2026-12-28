@@ -711,10 +711,13 @@ expect("排序：按输出，第一行是贾希拉", gsCombatStats_PanelName(0) 
 gsCombatStats_SetView("type")
 expect("类型：列头改成类型", gsCombatStats_PanelColMember() == "类型")
 expect("类型：输出列头是数值（不带平均）", gsCombatStats_PanelColOut() == "数值", tostring(gsCombatStats_PanelColOut()))
-expect("类型：承伤列头变成上一人", gsCombatStats_PanelColTaken() == "◀ 上一人",
-	tostring(gsCombatStats_PanelColTaken()))
-expect("类型：治疗列头变成下一人", gsCombatStats_PanelColHeal() == "下一人 ▶",
-	tostring(gsCombatStats_PanelColHeal()))
+expect("类型：旧承伤/治疗列头隐藏", gsCombatStats_PanelColTaken() == ""
+	and gsCombatStats_PanelColHeal() == "",
+	tostring(gsCombatStats_PanelColTaken()) .. "|" .. tostring(gsCombatStats_PanelColHeal()))
+expect("类型：明细两组表头是类型/数值", gsCombatStats_TypeHead(0) == "类型"
+	and gsCombatStats_TypeHead(1) == "数值" and gsCombatStats_TypeVis() == true
+	and gsCombatStats_NotTypeVis() == false,
+	tostring(gsCombatStats_TypeHead(0)) .. "|" .. tostring(gsCombatStats_TypeHead(1)))
 expect("类型：第一行是火", gsCombatStats_PanelName(0) == gsCombatStats_T("type.fire"),
 	tostring(gsCombatStats_PanelName(0)))
 expect("类型：承伤/治疗列留空", gsCombatStats_PanelTaken(0) == "" and gsCombatStats_PanelHeal(0) == "")
@@ -738,16 +741,22 @@ expect("类型：召唤物单列「召唤」", typeOut(gsCombatStats_T("type.sum
 -- 所以「魔法」行不该出现、12 只该在「召唤」行；本人若真打了魔法，这一行照常出现。
 expect("类型：召唤物的 magic 没摊进本人「魔法」行", typeOut(gsCombatStats_T("type.magic")) == nil,
 	tostring(typeOut(gsCombatStats_T("type.magic"))))
--- 列头换人：▶ 到下一个人，◀ 再换回来
+-- 明细页底部换人：▶ 到下一个人，◀ 再换回来
 local t0 = gsCombatStats_PanelTitle()
-gsCombatStats_HeaderClick("heal")
+gsCombatStats_TypeNext()
 local t1 = gsCombatStats_PanelTitle()
-gsCombatStats_HeaderClick("taken")
+gsCombatStats_TypePrev()
 local t2 = gsCombatStats_PanelTitle()
-expect("类型：列头 ▶ 换到下一个人", t1 ~= t0, t0 .. " | " .. t1)
-expect("类型：列头 ◀ 换回原人", t2 == t0, t0 .. " | " .. t2)
+expect("类型：底部 ▶ 换到下一个人", t1 ~= t0, t0 .. " | " .. t1)
+expect("类型：底部 ◀ 换回原人", t2 == t0, t0 .. " | " .. t2)
+gsCombatStats_HeaderClick("heal")
+expect("类型：旧列头点击不再换人", gsCombatStats_PanelTitle() == t0,
+	t0 .. " | " .. tostring(gsCombatStats_PanelTitle()))
 gsCombatStats_SetView("acc")
 expect("类型：退出后列头还原", gsCombatStats_PanelColMember() == "队员")
+expect("类型：退出后明细列头/左右格清空", gsCombatStats_TypeHead(0) == ""
+	and gsCombatStats_PanelTypeNameR(0) == "" and gsCombatStats_PanelTypeValR(0) == ""
+	and gsCombatStats_TypeVis() == false and gsCombatStats_NotTypeVis() == true)
 
 gsCombatStats_Focus(1)
 expect("聚焦：点第 1 行切到类型", gsCombatStats_PanelColMember() == "类型")
@@ -2099,6 +2108,58 @@ local function testCompactColumns()
 		tostring(GLOBALS["gsdmg_ui_tkc"]) .. "/" .. tostring(GLOBALS["gsdmg_ui_hlc"]))
 end
 testCompactColumns()
+
+------------------------------------------------------------
+-- 22) 明细左右两列：Top 12 展示、第 13 类起并入页脚「其余」
+------------------------------------------------------------
+local function testDetailTwoColumns()
+	listeners.destroyed()
+	G_ticks = 5000000
+	G_song, G_enemy, G_area = 0, 0, "AR0001"
+	G_portraits = {
+		[0] = makePortrait(0, "CHARBASE", "贾希拉", 0x11),
+		[1] = makePortrait(1, "CHARBASE", "明斯克", 0x13),
+	}
+	G_members = 2
+	GLOBALS["gsdmg_ver"] = 4
+	for t = 1, 15 do GLOBALS["gsdmg_u11_" .. t] = (16 - t) * 100 end
+	GLOBALS["gsdmg_sm_u11_8"] = 50
+	S()
+	gsCombatStats_SetView("acc")
+	local row11 = nil
+	for i = 0, 5 do
+		if gsCombatStats_PanelName(i) == "贾希拉" then row11 = i end
+	end
+	expect("两列：找到贾希拉行", row11 ~= nil)
+	gsCombatStats_Focus(row11 or 0)
+	expect("两列：左列 6 行是 1–6 类",
+		gsCombatStats_PanelName(0) == gsCombatStats_T("type.crushing")
+			and gsCombatStats_PanelOut(0) == "1500"
+			and gsCombatStats_PanelName(5) == gsCombatStats_T("type.piercing")
+			and gsCombatStats_PanelOut(5) == "1000",
+		tostring(gsCombatStats_PanelName(0)) .. "|" .. tostring(gsCombatStats_PanelOut(0))
+			.. " / " .. tostring(gsCombatStats_PanelName(5)) .. "|" .. tostring(gsCombatStats_PanelOut(5)))
+	expect("两列：右列 6 行是 7–12 类",
+		gsCombatStats_PanelTypeNameR(0) == gsCombatStats_T("type.poison")
+			and gsCombatStats_PanelTypeValR(0) == "900"
+			and gsCombatStats_PanelTypeNameR(5) == gsCombatStats_T("type.magiccold")
+			and gsCombatStats_PanelTypeValR(5) == "400",
+		tostring(gsCombatStats_PanelTypeNameR(0)) .. "|" .. tostring(gsCombatStats_PanelTypeValR(0))
+			.. " / " .. tostring(gsCombatStats_PanelTypeNameR(5)) .. "|" .. tostring(gsCombatStats_PanelTypeValR(5)))
+	local shown = 0
+	for i = 0, 5 do
+		if gsCombatStats_PanelName(i) ~= "" then shown = shown + 1 end
+		if gsCombatStats_PanelTypeNameR(i) ~= "" then shown = shown + 1 end
+	end
+	expect("两列：最多显示 12 类", shown == 12, tostring(shown))
+	expect("两列：第 13 类起并入页脚（4 类合计 650）",
+		gsCombatStats_PanelFooter():find("其余 4 类合计 650", 1, true) ~= nil,
+		tostring(gsCombatStats_PanelFooter()))
+	gsCombatStats_SetView("acc")
+	expect("两列：非明细视图不渲染左右列", gsCombatStats_TypeVis() == false
+		and gsCombatStats_PanelTypeNameR(0) == "" and gsCombatStats_PanelTypeValR(0) == "")
+end
+testDetailTwoColumns()
 
 ------------------------------------------------------------
 -- 结果
